@@ -81,3 +81,29 @@
 **Windows 复验。** 加入双人后核对日历、血月、经济、人口、坐骑耐力、主城科技、技能冷却和左右 POI 可见，所有元素位于分割线上方。切换 F6 检查整套 HUD 显隐，切换 F7 检查仅 POI 显隐。退出双人后核对单人布局。复验读档即分屏和缩小窗口时的显示。
 
 **本轮交付状态。** 本地 Release 构建和 DLL 字节比对通过，Windows 加载、双人切换与技能实际效果待实机复验。 [Windows 验收清单](DEVELOPMENT.md#4-windows-端实机验收清单)
+
+## 本地合作复验（2026-12-09 续）
+
+部署 `26ed744` 后，本地双人模式仍有三项异常。本轮 `BepInEx\LogOutput.log` 共 27 行，仅出现一次错误，没有针对技能、P2 或 HUD 的异常日志，说明这些问题多属于状态/可见性，而非抛异常。
+
+### 日志证据
+
+```text
+[Info   :KingdomThreeIslands] KingdomThreeIslands runtime initialized.
+[Info   :KingdomThreeIslands] HUD entered gameplay: scene=-2836 island=0 day=2 marked=True directorPlaying=False
+[Info   :KingdomThreeIslands] HUD first draw: screen=2560x1440 scale=1 font=LegacyRuntime cjkSupported=True abilities=3 poi=0
+[Error  :Il2CppInterop] During invoking native->managed trampoline
+Exception: System.NullReferenceException: Object reference not set to an instance of an object.
+   at System.Buffer.Memmove(Byte& dest, Byte& src, UIntPtr len)
+   at (il2cpp -> managed) QueueNewShopForPlacement(IntPtr , ShopType , IntPtr , Il2CppMethodInfo* )
+```
+
+### 现象与判断
+
+1. **君主技能施放几次后无法再次释放。** 日志没有 `Ability.*` 的 `WarnOnce` 异常，说明 `TryTrigger` 没有抛异常，更可能是 `CanTrigger` 因冷却读取、组件存活状态或 Q 槽被意外注销而持续返回 false。需要开发端在复现时记录槽位绑定与冷却值。
+2. **分屏 P2 没有技能。** 当前 `IsPlayerOne` 明确拒绝 `playerId > 0`，只绑定 P1；P2 应保留原版技能。若经典生态的骑手/能力创建只覆盖 P1 坐骑，P2 可能根本没有对应能力组件。建议检查 `EnsureClassicSteedRiders` 是否也要处理 P2 的坐骑。
+3. **F6 不显示插件统计。** 日志显示 `HUD first draw` 已发生一次，说明绘制链路启动过；后续不显示更可能和分屏 `OnGUI` 的屏幕坐标/视口有关，而不是按键切换失败。建议在分屏下确认 `Screen.width/height` 与 P1 实际 viewport 是否一致。
+
+### 已定位的独立错误
+
+`BerserkerPatches.QueuePotionShop` 调用 `planner.QueueNewShopForPlacement(PotionShop, default)`，而互操作签名是 `QueueNewShopForPlacement(ShopType, Il2CppSystem.Nullable<Side>)`。当前传 `default` 触发了 `System.Buffer.Memmove` 的空引用。该调用与商店放置有关，建议开发端核对该参数是否需要显式构造 `Nullable<Side>`，或改用不依赖该 trampoline 的路径。[BerserkerPatches.cs](src/Patches/BerserkerPatches.cs)
