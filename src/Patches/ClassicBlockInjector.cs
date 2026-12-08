@@ -804,11 +804,12 @@ internal static class ClassicBlockInjector
                 var kind = request.Missing[i];
                 try
                 {
-                    if (IsBackfillPresent(roots, kind) || IsUnlocked(kind, request))
+                    var target = FindBackfillPresent(roots, kind);
+                    if (target is not null)
                     {
                         if (kind == ClassicBlockKind.HermitHouseFire)
                             RuntimeServices.Berserkers?.RecordHermitPlacement(request.Island);
-                        Log("Backfill", request.Island, kind, "skipped reason=AlreadyPresentOrUnlocked");
+                        Log("Backfill", request.Island, kind, $"skipped reason=AlreadyPresent target={Ascii(target.name)}");
                     }
                     else
                     {
@@ -837,40 +838,38 @@ internal static class ClassicBlockInjector
         }
     }
 
-    private static bool IsBackfillPresent(IEnumerable<GameObject> roots, ClassicBlockKind kind) => kind switch
+    private static GameObject? FindBackfillPresent(IEnumerable<GameObject> roots, ClassicBlockKind kind) => kind switch
     {
-        ClassicBlockKind.UnlockNewRulerStatue => Contains<UnlockNewRulerStatue>(roots, _ => true),
-        ClassicBlockKind.ChangeRulerShop => Contains<ChangeRulerShop>(roots, _ => true),
-        ClassicBlockKind.ChangeItemOfPowerShop => Contains<ChangeItemOfPowerShop>(roots, _ => true),
-        ClassicBlockKind.HermitHouseFire => Contains<Hermit>(roots, hermit => hermit.Type == Hermit.HermitType.Fire) ||
-            Contains<Transform>(roots, node => IsFireHouseName(node.gameObject)),
-        _ => Contains<ItemOfPowerReward>(roots, reward => reward._rewardType == ArtifactType(kind) && !IsHint(reward.gameObject)) ||
-            (kind == ClassicBlockKind.ThorItem && (Contains<ThorPuzzleHammer>(roots, puzzle => !IsHint(puzzle.gameObject)) ||
-                Contains<ThorPuzzleController>(roots, puzzle => !IsHint(puzzle.gameObject)) ||
-                Contains<ThorPuzzleStatue>(roots, puzzle => !IsHint(puzzle.gameObject)))) ||
-            (kind == ClassicBlockKind.HeimdalItem && Contains<HeimdallPuzzleHorn>(roots, puzzle => !IsHint(puzzle.gameObject))) ||
-            Contains<Transform>(roots, node => IsPuzzleName(node.gameObject, kind) && !IsHint(node.gameObject))
+        ClassicBlockKind.UnlockNewRulerStatue => FindMatchingObject<UnlockNewRulerStatue>(roots, _ => true),
+        ClassicBlockKind.ChangeRulerShop => FindMatchingObject<ChangeRulerShop>(roots, _ => true),
+        ClassicBlockKind.ChangeItemOfPowerShop => FindMatchingObject<ChangeItemOfPowerShop>(roots, _ => true),
+        ClassicBlockKind.HermitHouseFire => FindMatchingObject<Hermit>(roots, hermit => hermit.Type == Hermit.HermitType.Fire) ??
+            FindMatchingObject<Transform>(roots, node => IsFireHouseName(node.gameObject)),
+        _ => FindMatchingObject<ItemOfPowerReward>(roots, reward => reward._rewardType == ArtifactType(kind) && !IsHint(reward.gameObject)) ??
+            (kind switch
+            {
+                ClassicBlockKind.ThorItem => FindMatchingObject<ThorPuzzleHammer>(roots, puzzle => !IsHint(puzzle.gameObject)) ??
+                    FindMatchingObject<ThorPuzzleController>(roots, puzzle => !IsHint(puzzle.gameObject)) ??
+                    FindMatchingObject<ThorPuzzleStatue>(roots, puzzle => !IsHint(puzzle.gameObject)),
+                ClassicBlockKind.HeimdalItem => FindMatchingObject<HeimdallPuzzleHorn>(roots, puzzle => !IsHint(puzzle.gameObject)),
+                _ => null
+            }) ?? FindMatchingObject<Transform>(roots, node => IsPuzzleName(node.gameObject, kind) && !IsHint(node.gameObject))
     };
 
-    private static bool Contains<T>(IEnumerable<GameObject> roots, Func<T, bool> predicate) where T : Component
+    private static GameObject? FindMatchingObject<T>(IEnumerable<GameObject> roots, Func<T, bool> predicate) where T : Component
     {
         foreach (var root in roots)
             foreach (var component in root.GetComponentsInChildren<T>(true))
-                if (InteropAccessor.IsAlive(component) && predicate(component)) return true;
-        return false;
+                if (InteropAccessor.IsAlive(component) && predicate(component) && IsLiveSceneContent(component))
+                    return component.gameObject;
+        return null;
     }
 
-    private static bool IsUnlocked(ClassicBlockKind kind, BackfillRequest request)
+    private static bool IsLiveSceneContent(Component component)
     {
-        if (kind == ClassicBlockKind.UnlockNewRulerStatue)
-        {
-            var model = request.Island == 1 ? MonarchType.Gebel : MonarchType.Zangetsu;
-            var statuses = request.Save.rulerStatuses;
-            return InteropAccessor.IsAlive(statuses) && (int)model < statuses.Length &&
-                request.Save.GetRulerStatus(model).lockState == Player.LockState.Unlocked;
-        }
-        var item = ArtifactType(kind);
-        return item != ItemType.None && ArtifactPatches.IsArtifactUnlocked(item);
+        var block = component.GetComponentInParent<LevelBlock>(true);
+        // 谜题未完成时，已激活方块内的子物体可能仍未激活。
+        return InteropAccessor.IsAlive(block) ? block.gameObject.activeInHierarchy : component.gameObject.activeInHierarchy;
     }
 
     private static List<Interval> MeasureOccupancy(IEnumerable<GameObject> roots)
