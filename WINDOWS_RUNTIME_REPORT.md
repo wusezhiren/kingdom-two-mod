@@ -250,3 +250,19 @@ POI 采集 `CapturePointsOfInterest` 只基于一号玩家 `activePlayer`，结�
 - 为坐骑池增加类似 `ClassicBlockInjector` 的读档 Backfill，或在 `SteedSpawn.SpawnSteed` 兜底时针对第 2 岛补入 `P1Griffin` 等特色坐骑。
 - 先新开一局经典战役并直达第 2 岛验证：新生成地图是否出现狮鹫；若能出现，则基本确认是旧存档未回填。
 - 若新开档也缺失，则继续查 `ConcentrateIsland2` 的候选与 `AddBlock` 放置。
+
+## 第 2 岛只有森林鹿（2026-12-09 续）
+
+玩家在第 2 岛实际只看到森林鹿（Stag），狮鹫、火蜥蜴、独角兽均未出现。
+
+### 进一步定位
+
+`SteedPoolPatches.AddPrefabCandidates` 会从 `BiomeHolder.curBiomeAssets.biomeSteeds` 取得当前生态的坐骑类型集合，并用 `biomeSteeds.Contains(type)` 过滤候选预制体。[SteedPoolPatches.cs](src/Patches/SteedPoolPatches.cs)
+
+经典 Oak & Birch 生态的 `biomeSteeds` 很可能只包含 Stag 和基础马，不包含 Dead Lands / Norse 的 `P1Griffin`、`Lizard`、`Unicorn`。这样跨生态特色坐骑候选被过滤掉，最终只剩 Stag。
+
+### 建议
+
+- 在日志里打印 `GetBiomeSteedTypes()` 返回的类型集合，确认经典生态是否真的没有 Griffon/Lizard/Unicorn。
+- 若确认缺失，应改为从目标 DLC 的 `BiomeData` 读取特色坐骑预制体，而不是依赖 `curBiomeAssets.biomeSteeds`。
+- 同时核对 `ConcentrateIsland2` 是否真的执行了 `AddBlock`，以及新块是否能在经典第 2 岛实际生成可骑乘坐骑。
