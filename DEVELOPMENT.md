@@ -215,3 +215,41 @@ The Release build passed with `0 Error(s)`. Deployment and final in-game verific
 - 从 Dead Lands 岛屿配置对应地块、生态专属预制体或已载入的项目资源查找原版对象。克隆保存于场景间保留的停用容器，缩放和占地目标均为 0.8×，地块宽度取整且至少为 2。解救雕像优先右侧，金币商店优先左侧。使用原版 `LevelLayout.AddBlock` 放置并在首选侧失败时尝试另一侧。
 - 配置中的生态覆盖仅应用于经典战役的加载请求。DLC 沿用原版君主外观、交易、地图与游戏规则。
 - 实机验收待核对经典第 2、3 岛的放置与返航读档、原版解救状态、金币扣除、Q 槽冷却和 DLC 的原版行为。
+
+---
+
+## 六、Windows 端实机验证与 AI 接手指引
+
+### 1. 产物与部署方式
+
+- 仓库已附带最新编译产物 `dist/KingdomThreeIslands.dll`（目标框架 `net6.0`）。将其复制到 `<SteamLibrary>\steamapps\common\Kingdom Two Crowns\BepInEx\plugins\KingdomThreeIslands.dll`，然后通过 Steam 启动游戏进行验证。
+- 如需在 Windows 本机重编，从仓库根目录执行以下命令。
+
+```powershell
+dotnet build KingdomThreeIslands.csproj -c Release -p:GameDir="<SteamLibrary>\steamapps\common\Kingdom Two Crowns"
+```
+
+### 2. Windows 环境前置注意（Unity 6000.3.8f1 / Metadata v39）
+
+- 安装 `BepInEx 6 (Unity.IL2CPP win-x64)`。
+- 若首次生成 `BepInEx/interop/` 时遇到 Cpp2IL 空指针崩溃（`AndroidManager+<_InitiateSignIn>d__21_Server ... Il2CppPropertyDefinition.get_RawPropertyType()`），按本文件第五节第 2 条为 Cpp2IL（`558ddd9`）应用 Issue #471 空值补丁，并替换 `BepInEx/core/` 下的 `Cpp2IL.Core.dll` 和 `LibCpp2IL.dll`。
+
+### 3. 当前版本功能边界（Step 2.1 ~ Step 2.4 已完成编码）
+
+- **全地图/全 DLC 通用**：中文 HUD 显示日历、季节、经济、7 类人口、坐骑耐力、主城等级与科技和 POI 标记，并显示原生 `Q`/`W`/`E` 技能槽冷却。`F6` 开关 HUD，`F7` 开关 POI，键盘热键不影响手柄操作。
+- **仅限经典战役（Classic / Oak & Birch）修改玩法与地图**：主城 0~7 级与科技门禁、第 2 岛多坐骑集中投放、三岛血月周期与拆门反扑、第 3 岛敌怪血量倍率，以及 3 位君主的原版雕像解锁与金币切换。已禁用 `F8` 免费切换君主。**所有 DLC 100% 保持原版玩法与地图生成不变。**
+
+### 4. Windows 端实机验收清单
+
+逐项验证并回写结果。遇到问题时记录战役、岛屿、复现步骤和相关日志。
+
+- **日志校验（`BepInEx\LogOutput.log`）**：确认输出 `KingdomThreeIslands runtime initialized.`、`HUD entered gameplay`、`HUD first draw`，且 Harmony 查找失败告警为 **0 条**，`Method unstripping failed` 异常为 **0 条**。
+- **HUD 与文字**：确认中文无底边裁切或方块乱码。难民营按营地聚合显示，避免单个难民的标记刷屏。
+- **经典战役 1 岛**：开局自动为 `Miriam`。`Q` 触发原生冰霜技能并显示冷却条，按 `Esc` 暂停后冷却停止计时且技能无法触发。岛上仅有基础马。主城 4 级（市政厅）解锁银行家，无投石车且无法升至 5 级。`F8` 无反应。
+- **经典战役 2 岛**：地图集中生成多种特色坐骑（麋鹿、狮鹫、火蜥蜴、独角兽等）。修复采石场解锁石头科技后，主城可升至 5 级并解锁投石车工坊和长矛手，HUD 的 `长矛` 正常计数。森林中出现收窄至 `0.8x` 的 `Gebel` 解救雕像（`UnlockNewRulerStatue`）和切换祭坛（`ChangeRulerShop`），分别花金币解锁和切换后，`Q` 槽正常联动。确认雕像未挤占城墙、农田或难民营。
+- **经典战役 3 岛**：出现 `Zangetsu` 解救雕像和切换祭坛，7 级钢铁城堡解锁正常，血月周期与敌怪血量缩放生效。
+- **任意 DLC（如北欧之地 / 奥林匹斯的召唤 / 死亡之地）**：确认真实岛屿号、HUD 统计和原生技能展示正常，坐骑、主城、血月和地图生成均沿用原版规则。
+
+### 5. 后续未实施计划
+
+- 待本轮 Windows 实机验证通过后，继续按小步单点计划推进 **Step 2.5（坐骑 W 槽与神器 E 槽接入）** 和 **Step 2.6（狂战士强化与全怪物池梯度）**。
