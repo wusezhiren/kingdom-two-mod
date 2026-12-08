@@ -1,0 +1,14 @@
+# .NET / Visual Studio 编译产物
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.cache
+
+# 临时文件与大体积打包文件
+*.tar.gz
+*.zip
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>KingdomThreeIslands</AssemblyName>
+    <RootNamespace>KingdomThreeIslands</RootNamespace>
+    <GameDir Condition="'$(GameDir)' == ''">$([System.IO.Path]::Combine('$(HOME)', '.steam', 'steam', 'steamapps', 'common', 'Kingdom Two Crowns'))</GameDir>
+    <BepInExCoreDir>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'core'))</BepInExCoreDir>
+    <InteropDir>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'interop'))</InteropDir>
+    <BepInExCoreAssemblies>$([System.IO.Directory]::GetFiles('$(BepInExCoreDir)', '*.dll'))</BepInExCoreAssemblies>
+    <InteropAssemblies>$([System.IO.Directory]::GetFiles('$(InteropDir)', '*.dll'))</InteropAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(BepInExCoreAssemblies)" Private="false" />
+    <Reference Include="$(InteropAssemblies)" Private="false" />
+  </ItemGroup>
+</Project>

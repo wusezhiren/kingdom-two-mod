@@ -1,0 +1,22 @@
+using BepInEx.Logging;
+using KingdomThreeIslands.Config;
+using KingdomThreeIslands.Models;
+
+namespace KingdomThreeIslands.Core;
+
+/// <summary>向静态 Harmony 补丁提供运行时业务模型。</summary>
+public static class RuntimeServices
+{
+    public static ManualLogSource? Log { get; private set; }
+    public static ModConfig? Config { get; private set; }
+    public static CampaignIslandModel? Campaign { get; private set; }
+    public static BloodMoonModel? BloodMoon { get; private set; }
+    public static EnemyScalingModel? EnemyScaling { get; private set; }
+    public static AbilitySlotManager? Abilities { get; private set; }
+    public static InteropAccessor? Interop { get; private set; }
+    public static bool IsInGameplay { get; set; }
+
+    /// <summary>设置补丁所需的共享服务引用。</summary>
+    public static void Initialize(ManualLogSource log, ModConfig config, CampaignIslandModel campaign, BloodMoonModel bloodMoon, EnemyScalingModel enemyScaling, AbilitySlotManager abilities, InteropAccessor interop)
+    { Log = log; Config = config; Campaign = campaign; BloodMoon = bloodMoon; EnemyScaling = enemyScaling; Abilities = abilities; Interop = interop; }
+}

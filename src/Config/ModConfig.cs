@@ -1,0 +1,52 @@
+using BepInEx.Configuration;
+using UnityEngine;
+
+namespace KingdomThreeIslands.Config;
+
+/// <summary>集中声明可由玩家调整的模组配置。</summary>
+public sealed class ModConfig
+{
+    public ConfigEntry<bool> EnableMod { get; }
+    public ConfigEntry<int> PreferredBiomeIndexOverride { get; }
+    public ConfigEntry<bool> EnableHud { get; }
+    public ConfigEntry<KeyCode> ToggleHudKey { get; }
+    public ConfigEntry<KeyCode> TogglePoiKey { get; }
+    public ConfigEntry<float> TelemetryRefreshInterval { get; }
+    public ConfigEntry<float> HudScale { get; }
+    public ConfigEntry<int> Island1BloodMoonMinDays { get; }
+    public ConfigEntry<int> Island1BloodMoonMaxDays { get; }
+    public ConfigEntry<int> Island2BloodMoonMinDays { get; }
+    public ConfigEntry<int> Island2BloodMoonMaxDays { get; }
+    public ConfigEntry<int> Island3BloodMoonMinDays { get; }
+    public ConfigEntry<int> Island3BloodMoonMaxDays { get; }
+    public ConfigEntry<bool> AlwaysRetaliateOnPortalDestroyed { get; }
+    public ConfigEntry<float> Island3EnemyHpMultiplier { get; }
+    public ConfigEntry<KeyCode> SlotQKey { get; }
+    public ConfigEntry<KeyCode> SlotWKey { get; }
+    public ConfigEntry<KeyCode> SlotEKey { get; }
+    public ConfigEntry<bool> EnableExperimentalSlotTrigger { get; }
+
+    /// <summary>从 BepInEx 配置文件绑定全部设置项。</summary>
+    public ModConfig(ConfigFile file)
+    {
+        EnableMod = file.Bind("General", "EnableMod", true, "Enable the mod runtime.");
+        PreferredBiomeIndexOverride = file.Bind("General", "PreferredBiomeIndexOverride", -1, "Biome index override, or -1 for the campaign default.");
+        EnableHud = file.Bind("HUD", "EnableHud", true, "Show the telemetry HUD.");
+        ToggleHudKey = file.Bind("HUD", "ToggleHudKey", KeyCode.F6, "Toggle the HUD.");
+        TogglePoiKey = file.Bind("HUD", "TogglePoiKey", KeyCode.F7, "Toggle point-of-interest markers.");
+        TelemetryRefreshInterval = file.Bind("HUD", "TelemetryRefreshInterval", 0.25f, "Low-frequency telemetry refresh interval.");
+        HudScale = file.Bind("HUD", "HudScale", 1.0f, "HUD scale multiplier.");
+        Island1BloodMoonMinDays = file.Bind("BloodMoon", "Island1MinDays", 8, "Minimum periodic blood moon interval on island one.");
+        Island1BloodMoonMaxDays = file.Bind("BloodMoon", "Island1MaxDays", 9, "Maximum periodic blood moon interval on island one.");
+        Island2BloodMoonMinDays = file.Bind("BloodMoon", "Island2MinDays", 6, "Minimum periodic blood moon interval on island two.");
+        Island2BloodMoonMaxDays = file.Bind("BloodMoon", "Island2MaxDays", 7, "Maximum periodic blood moon interval on island two.");
+        Island3BloodMoonMinDays = file.Bind("BloodMoon", "Island3MinDays", 4, "Minimum periodic blood moon interval on island three.");
+        Island3BloodMoonMaxDays = file.Bind("BloodMoon", "Island3MaxDays", 5, "Maximum periodic blood moon interval on island three.");
+        AlwaysRetaliateOnPortalDestroyed = file.Bind("BloodMoon", "AlwaysRetaliateOnPortalDestroyed", true, "Schedule retaliation after a portal is destroyed.");
+        Island3EnemyHpMultiplier = file.Bind("Balance", "Island3EnemyHpMultiplier", 1.0f, "Enemy health multiplier on island three.");
+        SlotQKey = file.Bind("Abilities", "SlotQKey", KeyCode.Q, "Character ability slot key.");
+        SlotWKey = file.Bind("Abilities", "SlotWKey", KeyCode.W, "Steed ability slot key.");
+        SlotEKey = file.Bind("Abilities", "SlotEKey", KeyCode.E, "Artifact ability slot key.");
+        EnableExperimentalSlotTrigger = file.Bind("Abilities", "EnableExperimentalSlotTrigger", false, "Enable experimental ability activation dispatch.");
+    }
+}
