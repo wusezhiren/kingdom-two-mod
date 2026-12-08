@@ -125,3 +125,33 @@ Exception: System.NullReferenceException: Object reference not set to an instanc
 3. 经典战役中加入、退出和重新加入 P2，检查默认 Miriam、P2 原生键位及手柄、换马后能力和特效。在后续岛屿分别用两位玩家付费，核对个人外观、P2 原生技能及 P1 Q/W/E 归属。用 Dead Lands 与 Norse Lands 验证 DLC 原版技能和合作流程。
 4. 双人模式反复按 F6 和 F7，覆盖暂停、窄窗口、读档及返回单人。确认重显后完整面板、Q/W/E 和 POI 位于 P1 上半屏，P2 界面不受 IMGUI 状态影响，四种 HUD 诊断日志与实际操作吻合。
 5. 经典第 1 岛单人和双人分别开启 F10，检查低余额补充、近满钱袋、高于目标余额、隐藏 HUD 和 P2 重新加入。造船前往第 2 岛并检查状态仍生效，关闭后确认正常扣费。最后从开启 F10 的经典存档切进 DLC，确认无限消费标志已清除，DLC 钱包沿用原版。
+
+## 最新复验：神器/国王获取缺失与 P2 统计（2026-12-09）
+
+本轮 `BepInEx\LogOutput.log` 无 `[Error]`，仅有以下 `[Warning]`，集中指向跨生态预制体查找失败。
+
+```text
+[Warning:KingdomThreeIslands] Interop member 'ArtifactBlock.HeimdalItem' is unavailable. No original artifact block or shop prefab was found.
+[Warning:KingdomThreeIslands] Interop member 'ArtifactBlock.None' is unavailable. No original artifact block or shop prefab was found.
+[Warning:KingdomThreeIslands] Interop member 'FireHermitPrefab' is unavailable. The Norse fire hermit house prefab is unavailable.
+[Warning:KingdomThreeIslands] Interop member 'UnlockNewRulerStatue.Prefab' is unavailable. No original ruler statue prefab was found.
+[Warning:KingdomThreeIslands] Interop member 'ChangeRulerShop.Prefab' is unavailable. No original ruler statue prefab was found.
+[Warning:KingdomThreeIslands] Interop member 'Player.RebindClassicRuler' is unavailable. Could not update the classic ruler (Il2CppException).
+```
+
+### 为什么没有神器获取方式
+
+`ArtifactPatches.GetTemplate` 在经典生态下找不到原始神器块或神器商店预制体，`ArtifactBlock.HeimdalItem` 和 `ArtifactBlock.None` 均返回空，因此第 2 岛没有生成神器获取入口。[ArtifactPatches.cs](src/Patches/ArtifactPatches.cs)
+
+### 为什么没有国王获取方式
+
+`RulerPatches.AddStatue<UnlockNewRulerStatue>` 和 `AddStatue<ChangeRulerShop>` 依赖 Dead Lands 的 `BiomeData` 中的原始雕像预制体。`FindOriginal<T>(deadlands)` 找不到这些预制体，导致第 2 岛没有解救雕像和切换祭坛。[RulerPatches.cs](src/Patches/RulerPatches.cs)
+
+### P2 为什么没有计数统计
+
+当前 HUD 快照只统计一号玩家 `activePlayer` 的经济、人口、坐骑等数据。`playerTwo` 仅用于 `SyncInfiniteResources` 和 `EnsurePlayerTwoRulerReady`，没有写入 HUD 展示，所以分屏下 P2 没有独立计数统计。若需要 P2 统计，需要在 `HudViewState` 增加 P2 字段，并在 `HudTelemetryModel.Capture` 中单独采集。[HudTelemetryModel.cs](src/Models/HudTelemetryModel.cs)
+
+### 开发端建议
+
+- 确认经典生态能否加载 Dead Lands 的 `BiomeData` 与神器/雕像预制体；若不能直接读取，需要提供跨 DLC 的预制体回退源或手动构造模板。
+- `Player.RebindClassicRuler` 抛出 `Il2CppException`，会影响经典君主的同步，需单独排查该互操作方法签名或调用时机。
