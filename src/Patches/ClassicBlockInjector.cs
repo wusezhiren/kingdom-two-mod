@@ -401,7 +401,26 @@ internal static class ClassicBlockInjector
         }
 
         block.needsUnlock = false;
-        block.ComputeDimensions();
+        string? fallbackReason = null;
+        try
+        {
+            block.ComputeDimensions();
+            if (block._width <= 0) fallbackReason = "NonPositiveWidth";
+        }
+        catch (Exception exception)
+        {
+            fallbackReason = Describe(exception);
+        }
+
+        // 独立建筑新挂载的 LevelBlock 缺少原生序列化数据，原生尺寸计算可能越界。
+        if (fallbackReason != null)
+        {
+            ComputeFallbackDimensions(block);
+            RuntimeServices.Log?.LogInfo($"[ClassicBlockInjector] template={Ascii(block.name)} kind={kind} dimensions=Fallback " +
+                $"left={block._left.ToString("0.##", CultureInfo.InvariantCulture)} right={block._right.ToString("0.##", CultureInfo.InvariantCulture)} " +
+                $"width={block._width.ToString("0.##", CultureInfo.InvariantCulture)} reason={fallbackReason}");
+        }
+
         const float scale = 0.8f;
         var scaled = new HashSet<int>();
         foreach (var renderer in block.GetComponentsInChildren<Renderer>(true))
@@ -418,6 +437,57 @@ internal static class ClassicBlockInjector
         block._width = Mathf.Max(2, Mathf.RoundToInt(block._width * scale));
         block._dimensionsComputed = true;
         return block;
+    }
+
+    private static void ComputeFallbackDimensions(LevelBlock block)
+    {
+        var root = block.transform;
+        var left = float.PositiveInfinity;
+        var right = float.NegativeInfinity;
+
+        // 模板容器未激活，Renderer.bounds 可能为空，改用精灵自身的局部边界。
+        foreach (var renderer in block.GetComponentsInChildren<SpriteRenderer>(true))
+        {
+            if (!InteropAccessor.IsAlive(renderer)) continue;
+            var sprite = renderer.sprite;
+            if (!InteropAccessor.IsAlive(sprite)) continue;
+            var bounds = sprite.bounds;
+            AddCorners(renderer.transform, bounds.min, bounds.max);
+        }
+
+        foreach (var collider in block.GetComponentsInChildren<BoxCollider2D>(true))
+        {
+            if (!InteropAccessor.IsAlive(collider) || collider.isTrigger) continue;
+            var offset = collider.offset;
+            var halfSize = collider.size * 0.5f;
+            AddCorners(collider.transform, offset - halfSize, offset + halfSize);
+        }
+
+        if (left > right)
+        {
+            left = -2f;
+            right = 2f;
+        }
+
+        block._left = left;
+        block._right = right;
+        block._width = Mathf.Max(2, Mathf.CeilToInt(right - left));
+        block._dimensionsComputed = true;
+
+        void AddCorners(Transform source, Vector3 min, Vector3 max)
+        {
+            AddPoint(source, min);
+            AddPoint(source, new Vector3(min.x, max.y, min.z));
+            AddPoint(source, new Vector3(max.x, min.y, min.z));
+            AddPoint(source, new Vector3(max.x, max.y, min.z));
+        }
+
+        void AddPoint(Transform source, Vector3 point)
+        {
+            var x = root.InverseTransformPoint(source.TransformPoint(point)).x;
+            left = Mathf.Min(left, x);
+            right = Mathf.Max(right, x);
+        }
     }
 
     internal static bool TryGetGenerationIsland(LevelLayout layout, LevelConfig config, out int island)
