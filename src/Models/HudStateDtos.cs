@@ -45,6 +45,7 @@ public readonly struct PoiMarkerViewData { public string Label { get; init; } pu
 public sealed class HudViewState
 {
     public bool IsInGameplay { get; init; }
+    public bool IsSplitscreen { get; init; }
     public bool ShowPoi { get; init; }
     public SteedStaminaViewData Steed { get; init; }
     public CalendarBloodMoonViewData Calendar { get; init; }

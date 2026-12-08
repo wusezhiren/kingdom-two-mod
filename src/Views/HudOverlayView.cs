@@ -7,6 +7,7 @@ namespace KingdomThreeIslands.Views;
 public sealed class HudOverlayView
 {
     private static GUIStyle? _labelStyle;
+    private static GUIStyle? _splitscreenLabelStyle;
     private bool _loggedStyleFailure;
     private bool _loggedFirstDraw;
 
@@ -27,28 +28,42 @@ public sealed class HudOverlayView
         }
 
         scale = Math.Clamp(scale, 0.5f, 2f);
+        var viewportHeight = Screen.height * 0.5f - 10f;
+        var labelStyle = _labelStyle!;
+        var virtualBottom = Screen.height / scale;
+        if (state.IsSplitscreen)
+        {
+            if (viewportHeight <= 0f || Screen.width <= 0) return;
+            var effectiveScale = Math.Min(scale, Math.Clamp(viewportHeight / 280f, 0.55f, Math.Max(0.55f, scale)));
+            // 窄窗口需要容纳三列，低窗口需要容纳主面板与冷却槽。
+            scale = Math.Min(effectiveScale, Math.Min(Screen.width / 822f, viewportHeight / 216f));
+            virtualBottom = viewportHeight / scale;
+            _splitscreenLabelStyle ??= new GUIStyle(labelStyle);
+            _splitscreenLabelStyle.fontSize = Math.Max(1, Mathf.RoundToInt(labelStyle.fontSize * scale));
+            labelStyle = _splitscreenLabelStyle;
+        }
         var prevColor = GUI.color;
         var prevBackground = GUI.backgroundColor;
         try
         {
             GUI.color = Color.white;
             GUI.backgroundColor = new Color(0.05f, 0.06f, 0.07f, 0.92f);
-            GUI.Box(ScaledRect(12, 12, 420, 176, scale), string.Empty);
+            GUI.Box(ScaledRect(12, state.IsSplitscreen ? 10 : 12, 420, state.IsSplitscreen ? 172 : 176, scale), string.Empty);
             GUI.backgroundColor = Color.white;
-            GUI.Label(ScaledRect(22, 18, 398, 26, scale), $"第{state.Calendar.TotalDay}天 | 第{state.Calendar.IslandIndex + 1}岛 | {FormatSeason(state.Calendar.Season)} | 血月倒计时 {state.Calendar.DaysUntilBloodMoon}天", _labelStyle);
-            GUI.Label(ScaledRect(22, 43, 398, 26, scale), $"金币 {state.Economy.Coins}  宝石 {state.Economy.Gems}  银行 {state.Economy.Bank} (+{state.Economy.EstimatedInterest})", _labelStyle);
-            GUI.Label(ScaledRect(22, 68, 398, 26, scale), $"平民 {state.Economy.Civilians}  工匠 {state.Economy.Craftsmen}  弓手 {state.Economy.Archers}  农夫 {state.Economy.Farmers}  骑士 {state.Economy.Knights}", _labelStyle);
-            GUI.Label(ScaledRect(22, 93, 398, 26, scale), $"长矛 {state.Economy.Spearmen}  狂战 {state.Economy.Berserkers}  坐骑 {state.Steed.Current:0}/{state.Steed.Maximum:0} {(state.Steed.IsPanting ? "喘息" : state.Steed.IsRecovering ? "恢复中" : "")}", _labelStyle);
-            GUI.Label(ScaledRect(22, 118, 398, 26, scale), $"主城 {state.Calendar.CastleLevel}级 | 科技 {state.Calendar.TechAgeLabel}", _labelStyle);
+            GUI.Label(ScaledRect(22, 18, 398, 26, scale), $"第{state.Calendar.TotalDay}天 | 第{state.Calendar.IslandIndex + 1}岛 | {FormatSeason(state.Calendar.Season)} | 血月倒计时 {state.Calendar.DaysUntilBloodMoon}天", labelStyle);
+            GUI.Label(ScaledRect(22, 43, 398, 26, scale), $"金币 {state.Economy.Coins}  宝石 {state.Economy.Gems}  银行 {state.Economy.Bank} (+{state.Economy.EstimatedInterest})", labelStyle);
+            GUI.Label(ScaledRect(22, 68, 398, 26, scale), $"平民 {state.Economy.Civilians}  工匠 {state.Economy.Craftsmen}  弓手 {state.Economy.Archers}  农夫 {state.Economy.Farmers}  骑士 {state.Economy.Knights}", labelStyle);
+            GUI.Label(ScaledRect(22, 93, 398, 26, scale), $"长矛 {state.Economy.Spearmen}  狂战 {state.Economy.Berserkers}  坐骑 {state.Steed.Current:0}/{state.Steed.Maximum:0} {(state.Steed.IsPanting ? "喘息" : state.Steed.IsRecovering ? "恢复中" : "")}", labelStyle);
+            GUI.Label(ScaledRect(22, 118, 398, 26, scale), $"主城 {state.Calendar.CastleLevel}级 | 科技 {state.Calendar.TechAgeLabel}", labelStyle);
             if (state.Calendar.Tonight != BloodMoonType.None)
             {
                 GUI.color = new Color(1f, 0.45f, 0.45f, 1f);
-                GUI.Label(ScaledRect(22, 143, 398, 26, scale), $"警告：今晚{FormatBloodMoon(state.Calendar.Tonight)}来袭", _labelStyle);
+                GUI.Label(ScaledRect(22, 143, 398, 26, scale), $"警告：今晚{FormatBloodMoon(state.Calendar.Tonight)}来袭", labelStyle);
                 GUI.color = Color.white;
             }
 
-            var slotX = 22f;
-            var slotY = Screen.height / scale - 42f;
+            var slotX = state.IsSplitscreen ? 12f : 22f;
+            var slotY = state.IsSplitscreen ? Math.Max(188f, virtualBottom - 32f) : virtualBottom - 42f;
             foreach (var slot in state.Abilities)
             {
                 GUI.backgroundColor = new Color(0.10f, 0.12f, 0.14f, 0.92f);
@@ -66,20 +81,22 @@ public sealed class HudOverlayView
 
                 GUI.backgroundColor = Color.white;
                 GUI.color = Color.white;
-                GUI.Label(ScaledRect(slotX + 4, slotY - 1, 120f, 26, scale), FormatAbilityLabel(slot), _labelStyle);
+                GUI.Label(ScaledRect(slotX + 4, slotY - 1, 120f, 26, scale), FormatAbilityLabel(slot), labelStyle);
                 slotX += 136f;
             }
 
             if (state.ShowPoi)
             {
+                var leftRow = 0;
+                var rightRow = 0;
                 var count = Math.Min(6, state.PointsOfInterest.Count);
                 for (var i = 0; i < count; i++)
                 {
                     var marker = state.PointsOfInterest[i];
                     var isLeft = marker.DeltaX < 0;
-                    var x = isLeft ? 12 : Screen.width / scale - 190;
-                    var y = (isLeft ? 196 : 8) + i * 25;
-                    GUI.Label(ScaledRect(x, y, 180, 26, scale), $"{(isLeft ? "◄" : "►")} {marker.Label} {marker.Distance:0}米", _labelStyle);
+                    var x = isLeft ? (state.IsSplitscreen ? 442f : 12f) : Screen.width / scale - 190f;
+                    var y = state.IsSplitscreen ? 10f + (isLeft ? leftRow++ : rightRow++) * 24f : (isLeft ? 196 : 8) + i * 25;
+                    GUI.Label(ScaledRect(x, y, 180, 26, scale), $"{(isLeft ? "◄" : "►")} {marker.Label} {marker.Distance:0}米", labelStyle);
                 }
             }
         }

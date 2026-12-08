@@ -2,6 +2,7 @@ using HarmonyLib;
 using KingdomThreeIslands.Models;
 using KingdomThreeIslands.Core;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using Assets.Scripts.Rulers;
 
 namespace KingdomThreeIslands.Patches;
@@ -10,6 +11,71 @@ namespace KingdomThreeIslands.Patches;
 [HarmonyPatch]
 internal static class AbilityPatches
 {
+    private static Player? _cachedPlayerOne;
+    private static Player? _cachedPlayerTwo;
+    private static int _playerSceneHandle = -1;
+    private static int _splitscreenSceneHandle = -1;
+    private static bool _splitscreen;
+
+    internal static bool IsCoopTransitioning { get; private set; }
+    internal static bool IsSplitscreen => _splitscreen && _splitscreenSceneHandle == SceneManager.GetActiveScene().handle;
+    internal static int CoopRevision { get; private set; }
+
+    [HarmonyPatch(typeof(Game), nameof(Game.P2StateChanged), typeof(bool))]
+    private static class P2StateChangedPatch
+    {
+        private static void Prefix(out bool __state)
+        {
+            __state = IsCoopTransitioning;
+            IsCoopTransitioning = true;
+        }
+
+        private static void Finalizer(bool __0, bool __state)
+        {
+            IsCoopTransitioning = __state;
+            if (__state) return;
+            _cachedPlayerOne = null;
+            _splitscreen = __0;
+            CoopRevision++;
+            try
+            {
+                _splitscreenSceneHandle = SceneManager.GetActiveScene().handle;
+                RefreshPlayerCaches();
+                if (!__0) _cachedPlayerTwo = null;
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("Game.P2StateChanged", $"Could not refresh local player caches ({exception.GetType().Name}).");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Player), nameof(Player.SetupAsPlayer), typeof(int))]
+    private static class SetupAsPlayerPatch
+    {
+        private static void Postfix(Player __instance, int __0)
+        {
+            try
+            {
+                RefreshPlayerCaches();
+                if (__0 == 0)
+                {
+                    _cachedPlayerOne = __instance;
+                    if (InteropAccessor.SameNativeObject(_cachedPlayerTwo, __instance)) _cachedPlayerTwo = null;
+                }
+                else
+                {
+                    _cachedPlayerTwo = __instance;
+                    if (InteropAccessor.SameNativeObject(_cachedPlayerOne, __instance)) _cachedPlayerOne = null;
+                }
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("Player.SetupAsPlayer", $"Could not track the local player ({exception.GetType().Name}).");
+            }
+        }
+    }
+
     /// <summary>覆盖能力生命周期、骑乘切换和神器装备路径。</summary>
     private static IEnumerable<System.Reflection.MethodBase> TargetMethods()
     {
@@ -44,10 +110,23 @@ internal static class AbilityPatches
     /// <summary>按生命周期绑定或移除角色能力。</summary>
     private static void Postfix(System.Reflection.MethodBase __originalMethod, Component __instance)
     {
+        if (IsCoopTransitioning) return;
+        try
+        {
+            BindLifecycleAbility(__originalMethod, __instance);
+        }
+        catch (Exception exception)
+        {
+            RuntimeServices.Interop?.WarnOnce("Ability." + __originalMethod.Name, $"Could not update the ability slot ({exception.GetType().Name}).");
+        }
+    }
+
+    private static void BindLifecycleAbility(System.Reflection.MethodBase method, Component __instance)
+    {
         if (!InteropAccessor.IsAlive(__instance)) return;
         if (__instance.TryCast<RulerAbility>() is { } ruler)
         {
-            if (__originalMethod.Name == "OnDisable")
+            if (method.Name == "OnDisable")
             {
                 RuntimeServices.Abilities?.Unregister(AbilitySlotType.CharacterQ, ruler);
                 RuntimeServices.Abilities?.Unregister(AbilitySlotType.ArtifactE, ruler);
@@ -57,14 +136,14 @@ internal static class AbilityPatches
         }
         else if (__instance.TryCast<SteedAbility>() is { } steed)
         {
-            if (__originalMethod.Name == "OnDisable") RuntimeServices.Abilities?.Unregister(AbilitySlotType.SteedW, steed);
+            if (method.Name == "OnDisable") RuntimeServices.Abilities?.Unregister(AbilitySlotType.SteedW, steed);
             else BindSteed(steed);
         }
     }
 
     internal static void BindRuler(RulerAbility ability)
     {
-        if (!InteropAccessor.IsAlive(ability)) return;
+        if (IsCoopTransitioning || !InteropAccessor.IsAlive(ability)) return;
         var itemAbility = ability.TryCast<Rulers.ItemBasedRulerAbility>();
         var player = ResolveRulerPlayer(ability);
         if (!IsPlayerOne(player)) return;
@@ -82,26 +161,35 @@ internal static class AbilityPatches
 
             slots.Register(new GameAbilitySlotHandler(AbilitySlotType.ArtifactE, itemAbility,
                 InteropAccessor.GetNativeTypeName(itemAbility), itemAbility.cooldown, itemAbility.nextActivationTime,
-                () => itemAbility.isActiveAndEnabled && itemAbility.CanActivate(), itemAbility.Activate, interop,
+                () => CanUseRuler(itemAbility) && itemAbility.CanActivate(), itemAbility.Activate, interop,
                 displayName: ArtifactRosterModel.ResolveDisplayName(itemType),
-                isActive: () => itemAbility._channelingStarted || itemAbility.CanCancel(),
-                canCancel: itemAbility.CanCancel, cancel: itemAbility.CancelRulerAbility));
+                isActive: () => CanUseRuler(itemAbility) && (itemAbility._channelingStarted || itemAbility.CanCancel()),
+                canCancel: () => CanUseRuler(itemAbility) && itemAbility.CanCancel(), cancel: itemAbility.CancelRulerAbility));
             if (CampaignPatches.IsClassicBiomeActive()) RuntimeServices.Campaign?.Artifacts.SetActive(itemType);
             return;
         }
 
         var nativeName = InteropAccessor.GetNativeTypeName(ability);
+        if ((nativeName is nameof(MiriamRulerAbility) or nameof(GebelRulerAbility) or nameof(ZangetsuRulerAbility)) &&
+            !InteropAccessor.IsAlive(ability.player)) return;
         var model = player!.model;
         if (CampaignPatches.IsClassicBiomeActive() && RulerRosterModel.Contains(model) &&
             (!ability.isActiveAndEnabled || nativeName != model + "RulerAbility")) return;
+        if (ability.TryCast<MiriamRulerAbility>() is { } miriam && CampaignPatches.IsClassicBiomeActive())
+            ClassicVfxPoolHelper.EnsurePool(miriam.icePillar);
         if (!RulerPatches.IsApplyingRuler)
             RuntimeServices.Campaign?.Rulers.TrySyncFromMonarchType(model);
         var displayName = RulerRosterModel.ResolveAbilityDisplayName(nativeName);
         slots.Register(new GameAbilitySlotHandler(AbilitySlotType.CharacterQ, ability, nativeName, ability.cooldown,
-            ability.nextActivationTime, () => ability.isActiveAndEnabled && ability.CanActivate(), ability.Activate, interop,
+            ability.nextActivationTime, () => CanUseRuler(ability) && ability.CanActivate(), ability.Activate, interop,
             displayName: string.IsNullOrEmpty(displayName) ? "人物" : displayName,
-            isActive: ability.CanCancel, canCancel: ability.CanCancel, cancel: ability.CancelRulerAbility));
+            isActive: () => CanUseRuler(ability) && ability.CanCancel(),
+            canCancel: () => CanUseRuler(ability) && ability.CanCancel(), cancel: ability.CancelRulerAbility));
     }
+
+    private static bool CanUseRuler(RulerAbility ability) =>
+        !IsCoopTransitioning && InteropAccessor.IsAlive(ability) && ability.isActiveAndEnabled &&
+        IsPlayerOne(ResolveRulerPlayer(ability));
 
     internal static Player? ResolveRulerPlayer(RulerAbility ability)
     {
@@ -155,6 +243,7 @@ internal static class AbilityPatches
     /// <summary>根据一号玩家当前的坐骑重新绑定或清空坐骑槽。</summary>
     public static void SyncPlayerOneSteed(Player? player, Steed? steed)
     {
+        if (IsCoopTransitioning) return;
         if (IsPlayerOne(player) && InteropAccessor.IsAlive(steed))
         {
             foreach (var ability in steed!.GetComponentsInChildren<SteedAbility>(true))
@@ -169,9 +258,47 @@ internal static class AbilityPatches
         RuntimeServices.Abilities?.Unregister(AbilitySlotType.SteedW);
     }
 
-    internal static bool IsPlayerOne(Player? player) =>
-        InteropAccessor.IsAlive(player) && InteropAccessor.SameNativeObject(FindPlayerOne(), player);
+    internal static bool IsPlayerOne(Player? player)
+    {
+        if (IsCoopTransitioning || !IsActivePlayer(player) || player!.playerId > 0) return false;
+        RefreshPlayerCaches();
+        return !InteropAccessor.SameNativeObject(player, _cachedPlayerTwo) &&
+            InteropAccessor.SameNativeObject(FindPlayerOne(), player);
+    }
 
-    internal static Player? FindPlayerOne() => UnityEngine.Object.FindObjectsOfType<Player>().Where(InteropAccessor.IsAlive)
-        .OrderBy(candidate => candidate.playerId).ThenBy(candidate => candidate.GetInstanceID()).FirstOrDefault();
+    internal static Player? FindPlayerOne()
+    {
+        if (IsCoopTransitioning) return null;
+        RefreshPlayerCaches();
+        if (_cachedPlayerOne is not null) return _cachedPlayerOne;
+
+        Player? best = null;
+        foreach (var candidate in UnityEngine.Object.FindObjectsOfType<Player>())
+        {
+            if (!IsActivePlayer(candidate) || candidate.playerId > 0 ||
+                InteropAccessor.SameNativeObject(candidate, _cachedPlayerTwo)) continue;
+            // Unity 为运行时实例分配递减的负编号，优先选择更早出现的本地主玩家。
+            if (best is null || (candidate.hasLocalAuthority == best.hasLocalAuthority
+                ? candidate.GetInstanceID() > best.GetInstanceID()
+                : candidate.hasLocalAuthority)) best = candidate;
+        }
+        return _cachedPlayerOne = best;
+    }
+
+    private static void RefreshPlayerCaches()
+    {
+        var sceneHandle = SceneManager.GetActiveScene().handle;
+        if (_playerSceneHandle != sceneHandle)
+        {
+            _playerSceneHandle = sceneHandle;
+            _cachedPlayerOne = null;
+            _cachedPlayerTwo = null;
+        }
+        if (!IsActivePlayer(_cachedPlayerOne) || _cachedPlayerOne!.playerId != 0 ||
+            InteropAccessor.SameNativeObject(_cachedPlayerOne, _cachedPlayerTwo)) _cachedPlayerOne = null;
+        if (!IsActivePlayer(_cachedPlayerTwo)) _cachedPlayerTwo = null;
+    }
+
+    private static bool IsActivePlayer(Player? player) =>
+        InteropAccessor.IsAlive(player) && player!.gameObject.activeInHierarchy;
 }

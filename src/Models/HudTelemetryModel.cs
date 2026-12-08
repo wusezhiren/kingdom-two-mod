@@ -14,7 +14,6 @@ public sealed class HudTelemetryModel
     private readonly BloodMoonModel _bloodMoon;
     private readonly AbilitySlotManager _abilities;
     private float _nextRefresh;
-    private float _nextPlayerProbe;
     private float _nextDirectorProbe;
     private float _nextPortalRefresh;
     private float _nextPopulationRefresh;
@@ -29,6 +28,8 @@ public sealed class HudTelemetryModel
     private bool _loggedGameplayEntry;
     private bool _syncedSceneCalendar;
     private bool _ensuredSceneRuler;
+    private int _observedCoopRevision;
+    private bool _pendingCoopRebind;
     private float _nextRulerEnsureRetry;
     private Player? _cachedPlayer;
     private Director? _cachedDirector;
@@ -49,7 +50,9 @@ public sealed class HudTelemetryModel
 
     public Player? ActivePlayer => InteropAccessor.IsAlive(_cachedPlayer) ? _cachedPlayer : null;
 
-    public bool CanPlayerUseAbilities() => InteropAccessor.IsAlive(_cachedPlayer) && _cachedPlayer!.gameObject.activeInHierarchy &&
+    public bool CanPlayerUseAbilities() => !AbilityPatches.IsCoopTransitioning && !_pendingCoopRebind &&
+        _observedCoopRevision == AbilityPatches.CoopRevision && RuntimeServices.GameplaySceneHandle == SceneManager.GetActiveScene().handle &&
+        InteropAccessor.IsAlive(_cachedPlayer) && _cachedPlayer!.gameObject.activeInHierarchy &&
         !_cachedPlayer.IsPetrified && _cachedPlayer.CanInteractWithWorld;
 
     public void InvalidateAbilitiesCache() => _nextAbilityRefresh = 0f;
@@ -62,9 +65,21 @@ public sealed class HudTelemetryModel
     public HudViewState Capture(bool showPoi, bool hudVisible = true)
     {
         var now = Time.unscaledTime;
+        var coopRevision = AbilityPatches.CoopRevision;
+        if (_observedCoopRevision != coopRevision)
+        {
+            _observedCoopRevision = coopRevision;
+            _pendingCoopRebind = true;
+            _ensuredSceneRuler = false;
+            _nextRulerEnsureRetry = 0f;
+            _steedSlotPlayer = null;
+            _nextRefresh = 0f;
+            InvalidateAbilitiesCache();
+        }
         var hudJustShown = hudVisible && !_wasHudVisible;
         var poiJustShown = hudVisible && showPoi && !_wasShowPoi;
         var visibilityChanged = hudVisible != _wasHudVisible || (hudVisible && showPoi != _wasShowPoi);
+        if (poiJustShown) _nextPoiScanRefresh = 0f;
         _wasHudVisible = hudVisible;
         _wasShowPoi = showPoi;
 
@@ -78,17 +93,10 @@ public sealed class HudTelemetryModel
 
         if (!hudVisible || !_cached.IsInGameplay || now < _nextAbilityRefresh) return _cached;
 
+        if (AbilityPatches.IsCoopTransitioning || !InteropAccessor.IsAlive(_cachedPlayer) ||
+            !_cachedPlayer!.gameObject.activeInHierarchy) return _cached;
         RefreshAbilities(now);
-        return _cached = new HudViewState
-        {
-            IsInGameplay = true,
-            ShowPoi = _cached.ShowPoi,
-            Calendar = _cached.Calendar,
-            Economy = _cached.Economy,
-            Steed = _cached.Steed,
-            Abilities = _cachedAbilities,
-            PointsOfInterest = _cached.PointsOfInterest
-        };
+        return _cached = CopySnapshot(_cached.ShowPoi, DetectSplitscreen());
     }
 
     private HudViewState CaptureWorld(bool showPoi, bool hudVisible, float now, bool forcePoiScan)
@@ -100,11 +108,16 @@ public sealed class HudTelemetryModel
             forcePoiScan = false;
         }
 
-        var player = ResolvePlayer(now);
+        var isSplitscreen = DetectSplitscreen();
+        if (AbilityPatches.IsCoopTransitioning) return CopySnapshot(showPoi && hudVisible, isSplitscreen);
+
+        var player = ResolvePlayer();
         var director = player is null ? null : ResolveDirector(now);
         var markedForCurrentScene = RuntimeServices.IsInGameplay && RuntimeServices.GameplaySceneHandle == sceneHandle;
         var hasSave = InteropAccessor.IsAlive(CampaignSaveData.current);
         var playerActive = InteropAccessor.IsAlive(player) && player!.gameObject.activeInHierarchy;
+        if (!playerActive && hasSave && markedForCurrentScene)
+            return CopySnapshot(showPoi && hudVisible, isSplitscreen);
         var directorPlaying = InteropAccessor.IsAlive(director) && director!.playing;
         var inGameplay = playerActive && (markedForCurrentScene || directorPlaying ||
             (hasSave && (player!.hasLocalAuthority || player.CanInteractWithWorld)));
@@ -119,7 +132,7 @@ public sealed class HudTelemetryModel
                 RuntimeServices.Log?.LogInfo($"HUD waiting for gameplay: scene={sceneHandle} playerActive={playerActive} hasSave={hasSave} directorPlaying={directorPlaying}");
             }
             _lastPortalCount = null;
-            return new HudViewState { IsInGameplay = false, ShowPoi = showPoi };
+            return new HudViewState { IsSplitscreen = isSplitscreen, ShowPoi = showPoi };
         }
 
         if (!markedForCurrentScene) RuntimeServices.MarkGameplayScene(sceneHandle);
@@ -167,7 +180,8 @@ public sealed class HudTelemetryModel
             }
         }
 
-        var steed = hudVisible || _campaign.IsClassicCampaign ? CaptureSteed(activePlayer, refreshOptionalSingletons) : default;
+        var steed = hudVisible || _campaign.IsClassicCampaign || _pendingCoopRebind
+            ? CaptureSteed(activePlayer, refreshOptionalSingletons) : default;
         if (_campaign.IsClassicCampaign && !_ensuredSceneRuler && now >= _nextRulerEnsureRetry)
         {
             if (RulerPatches.EnsurePlayerOneRulerReady(activePlayer))
@@ -178,7 +192,22 @@ public sealed class HudTelemetryModel
             else _nextRulerEnsureRetry = now + 0.5f;
         }
         ArtifactPatches.EnsurePlayerOneArtifactReady(activePlayer);
-        if (!hudVisible) return new HudViewState { IsInGameplay = true, ShowPoi = false };
+        if (_pendingCoopRebind)
+        {
+            if (_campaign.IsClassicCampaign) _pendingCoopRebind = !_ensuredSceneRuler;
+            else
+            {
+                // 双人切换期间跳过了生命周期回调，从当前原版骑手恢复插件快捷槽。
+                var rider = activePlayer._activeRider;
+                if (InteropAccessor.IsAlive(rider) && rider.gameObject.activeInHierarchy)
+                {
+                    foreach (var ability in rider.GetComponentsInChildren<RulerAbility>(true))
+                        if (InteropAccessor.IsAlive(ability) && ability.isActiveAndEnabled) AbilityPatches.BindRuler(ability);
+                    _pendingCoopRebind = false;
+                }
+            }
+        }
+        if (!hudVisible) return new HudViewState { IsInGameplay = true, IsSplitscreen = isSplitscreen };
 
         if (!InteropAccessor.IsAlive(_cachedCastle) || !_cachedCastle!.gameObject.activeInHierarchy)
             _cachedCastle = CampaignPatches.FindActiveCastle(allowScan: refreshOptionalSingletons);
@@ -196,6 +225,7 @@ public sealed class HudTelemetryModel
         return new HudViewState
         {
             IsInGameplay = true,
+            IsSplitscreen = isSplitscreen,
             ShowPoi = showPoi,
             Calendar = new CalendarBloodMoonViewData
             {
@@ -233,6 +263,7 @@ public sealed class HudTelemetryModel
     private void ResetSceneCaches(int sceneHandle, float now)
     {
         _cachedSceneHandle = sceneHandle;
+        _cached = new HudViewState();
         _sceneObservedAt = now;
         _loggedGameplayWait = false;
         _loggedGameplayEntry = false;
@@ -240,7 +271,6 @@ public sealed class HudTelemetryModel
         _ensuredSceneRuler = false;
         _nextRulerEnsureRetry = 0f;
         _nextRefresh = 0f;
-        _nextPlayerProbe = 0f;
         _nextDirectorProbe = 0f;
         _nextPortalRefresh = now + 0.5f;
         _nextPopulationRefresh = now + 1f;
@@ -270,27 +300,32 @@ public sealed class HudTelemetryModel
         _nextAbilityRefresh = now + 0.1f;
     }
 
-    private Player? ResolvePlayer(float now)
+    private HudViewState CopySnapshot(bool showPoi, bool isSplitscreen) => new()
     {
-        if (InteropAccessor.IsAlive(_cachedPlayer) && _cachedPlayer!.gameObject.activeInHierarchy)
-            return _cachedPlayer;
+        IsInGameplay = _cached.IsInGameplay,
+        IsSplitscreen = isSplitscreen,
+        ShowPoi = showPoi,
+        Calendar = _cached.Calendar,
+        Economy = _cached.Economy,
+        Steed = _cached.Steed,
+        Abilities = _cachedAbilities,
+        PointsOfInterest = _cached.PointsOfInterest
+    };
 
-        _cachedPlayer = null;
-        _cachedWallet = null;
-        if (now < _nextPlayerProbe) return null;
-        _nextPlayerProbe = now + 1f;
+    private static bool DetectSplitscreen()
+    {
+        if (AbilityPatches.IsSplitscreen) return true;
+        var divider = DividerInterface.Inst;
+        if (!InteropAccessor.IsAlive(divider) || !divider.isActiveAndEnabled) return false;
+        var image = divider.targetImageRef;
+        return InteropAccessor.IsAlive(image) && image.enabled;
+    }
 
-        var players = UnityEngine.Object.FindObjectsOfType<Player>();
-        for (var i = 0; i < players.Length; i++)
-        {
-            var player = players[i];
-            if (!InteropAccessor.IsAlive(player) || !player.gameObject.activeInHierarchy) continue;
-            if (_cachedPlayer is null || player.playerId < _cachedPlayer.playerId ||
-                player.playerId == _cachedPlayer.playerId && player.GetInstanceID() < _cachedPlayer.GetInstanceID())
-                _cachedPlayer = player;
-        }
-        if (_cachedPlayer is not null) _nextPlayerProbe = 0f;
-        return _cachedPlayer;
+    private Player? ResolvePlayer()
+    {
+        var player = AbilityPatches.FindPlayerOne();
+        if (!InteropAccessor.SameNativeObject(_cachedPlayer, player)) _cachedWallet = null;
+        return _cachedPlayer = player;
     }
 
     private Director? ResolveDirector(float now)

@@ -7,6 +7,7 @@ using KingdomThreeIslands.Config;
 using KingdomThreeIslands.Core;
 using KingdomThreeIslands.Models;
 using KingdomThreeIslands.Presenters;
+using KingdomThreeIslands.Patches;
 
 namespace KingdomThreeIslands;
 
@@ -31,6 +32,7 @@ public sealed class Plugin : BasePlugin
         var telemetry = new HudTelemetryModel(config, campaign, bloodMoon, abilities, accessor);
         var presenter = new HudPresenter(config, telemetry, abilities);
         ModRuntimeHost.Initialize(presenter);
+        ArtifactAnimEventBridge.Register();
         var hostObject = new GameObject(PluginInfo.PLUGIN_NAME + " Runtime");
         hostObject.hideFlags = HideFlags.HideAndDontSave;
         UnityEngine.Object.DontDestroyOnLoad(hostObject);

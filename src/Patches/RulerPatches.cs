@@ -1,5 +1,6 @@
 using System.Reflection;
 using HarmonyLib;
+using Assets.Scripts.Rulers;
 using KingdomThreeIslands.Core;
 using KingdomThreeIslands.Models;
 using UnityEngine;
@@ -15,65 +16,94 @@ internal static class RulerPatches
 
     internal static bool IsApplyingRuler { get; private set; }
 
-    internal static bool EnsurePlayerOneRulerReady(Player? player)
-    {
-        if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign ||
-            !AbilityPatches.IsPlayerOne(player)) return false;
-        var save = CampaignSaveData.current;
-        if (InteropAccessor.IsAlive(save))
-        {
-            try
-            {
-                if (save!.GetRulerStatus(MonarchType.Miriam).lockState != Player.LockState.Unlocked)
-                    save.SetRulerLockState(MonarchType.Miriam, Player.LockState.Unlocked, false);
-            }
-            catch (Exception exception)
-            {
-                RuntimeServices.Interop?.WarnOnce("CampaignSaveData.UnlockMiriam", exception.Message);
-            }
-        }
+    private static GameObject? _templateContainer;
 
-        if (!RulerRosterModel.Contains(player!.model))
+    internal static bool EnsurePlayerOneRulerReady(Player? player) => ApplyPlayerOneRuler(player, selectDefault: true);
+
+    private static void RebindPlayerOneRuler(Player? player)
+    {
+        if (AbilityPatches.IsCoopTransitioning || !RuntimeServices.IsInGameplay ||
+            RuntimeServices.GameplaySceneHandle != SceneManager.GetActiveScene().handle) return;
+
+        ApplyPlayerOneRuler(player, selectDefault: false);
+    }
+
+    private static bool ApplyPlayerOneRuler(Player? player, bool selectDefault)
+    {
+        if (AbilityPatches.IsCoopTransitioning || IsApplyingRuler) return false;
+        IsApplyingRuler = true;
+        try
         {
-            IsApplyingRuler = true;
-            try
+            if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign ||
+                !AbilityPatches.IsPlayerOne(player)) return false;
+
+            var steed = player!.steed;
+            if (!InteropAccessor.IsAlive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player)) return false;
+            EnsureClassicSteedRiders(steed);
+
+            var save = CampaignSaveData.current;
+            if (selectDefault && InteropAccessor.IsAlive(save))
             {
+                try
+                {
+                    if (save!.GetRulerStatus(MonarchType.Miriam).lockState != Player.LockState.Unlocked)
+                        save.SetRulerLockState(MonarchType.Miriam, Player.LockState.Unlocked, false);
+                }
+                catch (Exception exception)
+                {
+                    RuntimeServices.Interop?.WarnOnce("CampaignSaveData.UnlockMiriam", $"Could not unlock Miriam ({exception.GetType().Name}).");
+                }
+            }
+
+            if (selectDefault && !RulerRosterModel.Contains(player.model))
+            {
+                var pairs = steed._riderObjectPairs;
+                if (!InteropAccessor.IsAlive(pairs) || !pairs.TryGetValue(MonarchType.Miriam, out var defaultRider) ||
+                    !InteropAccessor.IsAlive(defaultRider)) return false;
+
                 if (InteropAccessor.IsAlive(save)) save!.SetPlayerAppearance(MonarchType.Miriam, 0);
                 player.model = MonarchType.Miriam;
                 player.SetupPlayerModel();
             }
-            catch (Exception exception)
+
+            if (!RulerRosterModel.Contains(player.model)) return false;
+            var activeRider = player._activeRider;
+            var repairRefs = !InteropAccessor.IsAlive(activeRider) || activeRider.riderModel != player.model;
+            EnsureActiveRiderVisual(steed, player.model);
+            var steedRider = steed.activeRider;
+            if (!InteropAccessor.IsAlive(steedRider) || steedRider.riderModel != player.model) return false;
+            if (repairRefs || !InteropAccessor.SameNativeObject(player._activeRider, steedRider))
             {
-                RuntimeServices.Interop?.WarnOnce("Player.SetupPlayerModel.Miriam", exception.Message);
+                player._activeRider = steedRider;
+                player.ResetAnimRefs();
             }
-            finally
-            {
-                IsApplyingRuler = false;
-            }
+
+            campaign.Rulers.TrySyncFromMonarchType(player.model);
+            var bound = BindPlayerOneAbility(player, player.model);
+            if (bound) ArtifactPatches.EnsurePlayerOneArtifactReady(player);
+            return bound;
         }
-        if (!InteropAccessor.IsAlive(player)) return false;
-        var steed = player.steed;
-        EnsureClassicSteedRiders(steed);
-        EnsureActiveRiderVisual(steed, player.model);
-        campaign.Rulers.TrySyncFromMonarchType(player.model);
-        var bound = BindPlayerOneAbility(player, player.model);
-        if (bound) ArtifactPatches.EnsurePlayerOneArtifactReady(player);
-        return bound;
+        catch (Exception exception)
+        {
+            RuntimeServices.Interop?.WarnOnce("Player.RebindClassicRuler", $"Could not update the classic ruler ({exception.GetType().Name}).");
+            return false;
+        }
+        finally
+        {
+            IsApplyingRuler = false;
+        }
     }
 
-    private static void RebindPlayerOneRuler(Player? player)
+    private static Transform GetTemplateContainer()
     {
-        if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign ||
-            IsApplyingRuler || !RuntimeServices.IsInGameplay ||
-            RuntimeServices.GameplaySceneHandle != SceneManager.GetActiveScene().handle || !AbilityPatches.IsPlayerOne(player))
-            return;
-
-        var steed = player!.steed;
-        EnsureClassicSteedRiders(steed);
-        EnsureActiveRiderVisual(steed, player.model);
-        campaign.Rulers.TrySyncFromMonarchType(player.model);
-        BindPlayerOneAbility(player, player.model);
-        ArtifactPatches.EnsurePlayerOneArtifactReady(player);
+        if (!InteropAccessor.IsAlive(_templateContainer))
+        {
+            _templateContainer = new GameObject("KingdomThreeIslandsRulerTemplates");
+            _templateContainer.hideFlags = HideFlags.HideInHierarchy;
+            _templateContainer.SetActive(false);
+            UnityEngine.Object.DontDestroyOnLoad(_templateContainer);
+        }
+        return _templateContainer!.transform;
     }
 
     private static void EnsureClassicSteedRiders(Steed? steed)
@@ -112,8 +142,9 @@ internal static class RulerPatches
                 if (!InteropAccessor.IsAlive(data)) continue;
                 var prefab = data!.GetRiderPrefab(model);
                 if (!InteropAccessor.IsAlive(prefab)) continue;
-                rider = UnityEngine.Object.Instantiate(prefab, anchor, false);
+                rider = UnityEngine.Object.Instantiate(prefab, GetTemplateContainer(), false);
                 rider.gameObject.SetActive(false);
+                rider.transform.SetParent(anchor, false);
                 riders.Add(rider);
             }
             pairs[model] = rider!.gameObject;
@@ -131,8 +162,19 @@ internal static class RulerPatches
     private static void TrySetRiderVisual(Steed steed, MonarchType model)
     {
         var pairs = steed._riderObjectPairs;
-        if (InteropAccessor.IsAlive(pairs) && pairs.ContainsKey(model) && InteropAccessor.IsAlive(pairs[model]))
-            steed.SetActiveRiderVisual(model);
+        if (!InteropAccessor.IsAlive(pairs) || !pairs.TryGetValue(model, out var visual) || !InteropAccessor.IsAlive(visual)) return;
+        steed.SetActiveRiderVisual(model);
+    }
+
+    private static void PrepareRiderAbilities(Rider? rider, Player? player, Steed steed)
+    {
+        if (!InteropAccessor.IsAlive(rider) || !InteropAccessor.IsAlive(player)) return;
+        foreach (var ability in rider!.GetComponentsInChildren<RulerAbility>(true))
+        {
+            if (!InteropAccessor.IsAlive(ability)) continue;
+            ability.player = player;
+            if (ability.TryCast<GebelRulerAbility>() is { } gebel) gebel.steed = steed;
+        }
     }
 
     private static bool BindPlayerOneAbility(Player player, MonarchType model)
@@ -162,6 +204,16 @@ internal static class RulerPatches
         if (ability.TryCast<GebelRulerAbility>() is { } gebel) gebel.steed = steed;
         if (!ability.isActiveAndEnabled) TrySetRiderVisual(steed, model);
         if (!ability.isActiveAndEnabled) return false;
+
+        var activeRider = player._activeRider;
+        if (InteropAccessor.IsAlive(activeRider))
+        {
+            if (!InteropAccessor.IsAlive(ability.animator) && InteropAccessor.IsAlive(activeRider.Animator))
+                ability.animator = activeRider.Animator;
+            if (!InteropAccessor.IsAlive(ability.torchObject) && InteropAccessor.IsAlive(activeRider.torch))
+                ability.SetupRulerTorch(activeRider.torch);
+        }
+        if (ability.TryCast<MiriamRulerAbility>() is { } miriam) ClassicVfxPoolHelper.EnsurePool(miriam.icePillar);
 
         // 使用原版流程从游戏玩家解析对应的 Rewired 输入玩家。
         ability.UpdateControllerInput();
@@ -200,8 +252,38 @@ internal static class RulerPatches
     {
         private static void Postfix(Steed __instance)
         {
-            if (!CampaignPatches.IsClassicBiomeActive()) return;
-            EnsureClassicSteedRiders(__instance);
+            if (AbilityPatches.IsCoopTransitioning) return;
+            try
+            {
+                if (CampaignPatches.IsClassicBiomeActive() && AbilityPatches.IsPlayerOne(__instance.Rider))
+                    EnsureClassicSteedRiders(__instance);
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("Steed.InitializeBiomeSpecificRulers", $"Could not prepare classic riders ({exception.GetType().Name}).");
+            }
+        }
+    }
+
+    /// <summary>在原版与插件共用的骑手激活入口预置能力引用。</summary>
+    [HarmonyPatch(typeof(Steed), nameof(Steed.SetActiveRiderVisual), typeof(MonarchType))]
+    private static class SteedActivateRiderPatch
+    {
+        private static void Prefix(Steed __instance, MonarchType __0)
+        {
+            if (AbilityPatches.IsCoopTransitioning) return;
+            try
+            {
+                if (!CampaignPatches.IsClassicBiomeActive() || !RulerRosterModel.Contains(__0) ||
+                    !AbilityPatches.IsPlayerOne(__instance.Rider)) return;
+                var pairs = __instance._riderObjectPairs;
+                if (InteropAccessor.IsAlive(pairs) && pairs.TryGetValue(__0, out var visual) && InteropAccessor.IsAlive(visual))
+                    PrepareRiderAbilities(visual.GetComponent<Rider>(), __instance.Rider, __instance);
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("Steed.SetActiveRiderVisual", $"Could not prepare the ruler ability ({exception.GetType().Name}).");
+            }
         }
     }
 
@@ -209,14 +291,40 @@ internal static class RulerPatches
     [HarmonyPatch(typeof(Steed), nameof(Steed.SetMode), typeof(SteedMode), typeof(Player))]
     private static class SteedSetModePatch
     {
+        private static void Prefix(Steed __instance, Player __1)
+        {
+            if (AbilityPatches.IsCoopTransitioning || IsApplyingRuler) return;
+            try
+            {
+                if (!CampaignPatches.IsClassicBiomeActive() || !AbilityPatches.IsPlayerOne(__1)) return;
+                EnsureClassicSteedRiders(__instance);
+                var pairs = __instance._riderObjectPairs;
+                if (RulerRosterModel.Contains(__1.model) && InteropAccessor.IsAlive(pairs) &&
+                    pairs.TryGetValue(__1.model, out var visual) && InteropAccessor.IsAlive(visual))
+                    PrepareRiderAbilities(visual.GetComponent<Rider>(), __1, __instance);
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("Steed.SetMode.Prepare", $"Could not prepare the classic riders ({exception.GetType().Name}).");
+            }
+        }
+
         private static void Postfix(Steed __instance, Player __1)
         {
-            if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance)) return;
-            EnsureClassicSteedRiders(__instance);
-            if (!InteropAccessor.SameNativeObject(__instance.Rider, __1) || !AbilityPatches.IsPlayerOne(__1) ||
-                !RulerRosterModel.Contains(__1.model)) return;
-            EnsureActiveRiderVisual(__instance, __1.model);
-            if (InteropAccessor.SameNativeObject(__1.steed, __instance)) RebindPlayerOneRuler(__1);
+            if (AbilityPatches.IsCoopTransitioning || IsApplyingRuler) return;
+            try
+            {
+                if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance) ||
+                    !AbilityPatches.IsPlayerOne(__1) || !InteropAccessor.SameNativeObject(__instance.Rider, __1)) return;
+                if (InteropAccessor.SameNativeObject(__1.steed, __instance) && RuntimeServices.IsInGameplay)
+                    RebindPlayerOneRuler(__1);
+                else
+                    EnsureClassicSteedRiders(__instance);
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("Steed.SetMode", $"Could not update the classic rider ({exception.GetType().Name}).");
+            }
         }
     }
 
@@ -237,7 +345,18 @@ internal static class RulerPatches
     {
         private static bool Prepare() => TargetMethod() is not null;
         private static MethodBase? TargetMethod() => FindOptionalTarget(typeof(Player), "SetupPlayerModel");
-        private static void Postfix(Player __instance) => RebindPlayerOneRuler(__instance);
+        private static void Postfix(Player __instance)
+        {
+            if (AbilityPatches.IsCoopTransitioning) return;
+            try
+            {
+                RebindPlayerOneRuler(__instance);
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("Player.SetupPlayerModel", $"Could not rebind the classic rider ({exception.GetType().Name}).");
+            }
+        }
     }
 
     /// <summary>在神龛交易后同步一号玩家的君主。</summary>
@@ -281,7 +400,6 @@ internal static class RulerPatches
     private static class RulerStatueLayoutPatch
     {
         private const float StatueScale = 0.8f;
-        private static GameObject? _templateContainer;
         private static LevelBlock? _unlockTemplate;
         private static LevelBlock? _changeTemplate;
 
@@ -409,15 +527,7 @@ internal static class RulerPatches
 
         private static LevelBlock CreateTemplate(Component original)
         {
-            if (!InteropAccessor.IsAlive(_templateContainer))
-            {
-                _templateContainer = new GameObject("KingdomThreeIslandsRulerTemplates");
-                _templateContainer.hideFlags = HideFlags.HideInHierarchy;
-                _templateContainer.SetActive(false);
-                UnityEngine.Object.DontDestroyOnLoad(_templateContainer);
-            }
-
-            var parent = _templateContainer!.transform;
+            var parent = GetTemplateContainer();
             var originalBlock = original.GetComponentInParent<LevelBlock>(true);
 
             LevelBlock block;
@@ -439,6 +549,7 @@ internal static class RulerPatches
                 block.groupOne = original is UnlockNewRulerStatue ? LevelBlockGroup.UnlockNewRulerStatue : LevelBlockGroup.Statues;
             }
 
+            ClassicVfxPoolHelper.PrewarmStatue(block);
             block.ComputeDimensions();
             block.transform.localScale = new Vector3(StatueScale, StatueScale, 1f);
             block._left *= StatueScale;
@@ -463,6 +574,8 @@ internal static class RulerPatches
         private static void Prefix(UnlockNewRulerStatue __instance, ref int __0)
         {
             if (!CampaignPatches.IsClassicBiomeActive()) return;
+            ClassicVfxPoolHelper.EnsurePool(__instance.swapRulerEffect);
+            ClassicVfxPoolHelper.EnsurePool(__instance.swapRulerEffectPlayer);
             CampaignPatches.SyncFromActiveSave();
             if (RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign) return;
             if (campaign.CurrentIslandIndex == 1) __0 = __instance.GebelLevelIndex;
@@ -486,7 +599,9 @@ internal static class RulerPatches
     {
         private static void Postfix(ChangeRulerShop __instance)
         {
-            if (RuntimeServices.Campaign is not { IsClassicCampaign: true } || !InteropAccessor.IsAlive(__instance)) return;
+            if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } ||
+                !InteropAccessor.IsAlive(__instance)) return;
+            ClassicVfxPoolHelper.EnsurePool(__instance.swapRulerEffect);
             var models = __instance.allRulerModels;
             var portraits = __instance.allRulerPortraits;
             if (!InteropAccessor.IsAlive(models) || !InteropAccessor.IsAlive(portraits)) return;
@@ -510,6 +625,111 @@ internal static class RulerPatches
             __instance.allRulerModels = keptModels;
             __instance.allRulerPortraits = keptPortraits;
             __instance.currentPortraitIndex = currentIndex;
+        }
+    }
+}
+
+/// <summary>为经典战役当前运行实例补齐跨生态的特效池。</summary>
+internal static class ClassicVfxPoolHelper
+{
+    private static PoolManager? _manager;
+    private static int _managerSceneHandle = -1;
+
+    internal static void EnsurePool(GameObject? prefab)
+    {
+        try
+        {
+            if (InteropAccessor.IsAlive(prefab) && CampaignPatches.IsClassicBiomeActive() &&
+                !InteropAccessor.IsAlive(Pool.GetPoolFromPrefabAsset(prefab)))
+                FindPoolManager()?.CreatePoolFor(prefab);
+        }
+        catch (Exception exception)
+        {
+            RuntimeServices.Interop?.WarnOnce("PoolManager.CreatePoolFor", $"Could not prewarm a classic effect pool ({exception.GetType().Name}).");
+        }
+    }
+
+    internal static void PrewarmStatue(LevelBlock block)
+    {
+        var changeRuler = block.GetComponentInChildren<ChangeRulerShop>(true);
+        if (InteropAccessor.IsAlive(changeRuler)) EnsurePool(changeRuler.swapRulerEffect);
+        var unlockRuler = block.GetComponentInChildren<UnlockNewRulerStatue>(true);
+        if (InteropAccessor.IsAlive(unlockRuler))
+        {
+            EnsurePool(unlockRuler.swapRulerEffect);
+            EnsurePool(unlockRuler.swapRulerEffectPlayer);
+        }
+        var changeItem = block.GetComponentInChildren<ChangeItemOfPowerShop>(true);
+        if (InteropAccessor.IsAlive(changeItem)) EnsurePool(changeItem.swapItemEffect);
+    }
+
+    private static PoolManager? FindPoolManager()
+    {
+        var sceneHandle = SceneManager.GetActiveScene().handle;
+        if (_managerSceneHandle != sceneHandle || !InteropAccessor.IsAlive(_manager) || !_manager!.gameObject.activeInHierarchy)
+        {
+            _managerSceneHandle = sceneHandle;
+            _manager = UnityEngine.Object.FindObjectOfType<PoolManager>();
+        }
+        return InteropAccessor.IsAlive(_manager) ? _manager : null;
+    }
+
+    [HarmonyPatch(typeof(PoolManager), nameof(PoolManager.InitPools))]
+    private static class InitPoolsPatch
+    {
+        private static void Postfix(PoolManager __instance)
+        {
+            try
+            {
+                if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance)) return;
+                _manager = __instance;
+                _managerSceneHandle = SceneManager.GetActiveScene().handle;
+
+                var data = RiderData.Inst;
+                if (InteropAccessor.IsAlive(data))
+                {
+                    var rider = data.GetRiderPrefab(MonarchType.Miriam);
+                    if (InteropAccessor.IsAlive(rider))
+                    {
+                        var miriam = rider.GetComponentInChildren<MiriamRulerAbility>(true);
+                        if (InteropAccessor.IsAlive(miriam)) EnsurePool(miriam.icePillar);
+                    }
+                }
+                ArtifactPatches.PrewarmClassicItems();
+                foreach (var shop in UnityEngine.Object.FindObjectsOfType<ChangeRulerShop>()) EnsurePool(shop.swapRulerEffect);
+                foreach (var statue in UnityEngine.Object.FindObjectsOfType<UnlockNewRulerStatue>())
+                {
+                    EnsurePool(statue.swapRulerEffect);
+                    EnsurePool(statue.swapRulerEffectPlayer);
+                }
+                foreach (var shop in UnityEngine.Object.FindObjectsOfType<ChangeItemOfPowerShop>()) EnsurePool(shop.swapItemEffect);
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("PoolManager.InitPools", $"Could not prewarm the classic effect pools ({exception.GetType().Name}).");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Pool), nameof(Pool.SpawnGO), typeof(GameObject), typeof(Vector3), typeof(Quaternion),
+        typeof(Transform), typeof(bool), typeof(bool), typeof(bool))]
+    private static class SpawnGoPatch
+    {
+        private static void Prefix(GameObject __0, ref bool __4, ref bool __5)
+        {
+            try
+            {
+                if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__0) ||
+                    InteropAccessor.IsAlive(Pool.GetPoolFromPrefabAsset(__0))) return;
+
+                __5 = true;
+                // 场景管理器尚未就绪时允许原版直接实例化。
+                if (!InteropAccessor.IsAlive(FindPoolManager())) __4 = true;
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("Pool.SpawnGO", $"Could not enable classic effect spawning ({exception.GetType().Name}).");
+            }
         }
     }
 }

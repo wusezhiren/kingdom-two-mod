@@ -236,6 +236,16 @@ The Release build passed with `0 Error(s)`. Deployment and final in-game verific
 - **`RulerAbility.Start` 告警**。原挂钩查询了基类缺失的方法。现挂接基类实际存在的 `Awake`、`OnEnable`、`OnDisable`，以及 Miriam、Zangetsu 和 Alfred 子类的 `Start`。
 - 三项修复均待使用本轮产物在 Windows 实机复验。 [Windows 实机问题记录](WINDOWS_RUNTIME_REPORT.md)
 
+### 18. Windows 本地双人、君主与神器特效、分屏 HUD
+
+1. **切换状态机。** 从 `Game.P2StateChanged` 追到 `OnP2JoinLeave`，确定经典合成神器宿主因缺少北欧网络和视觉引用会中断回调。按宿主名隔离该回调，普通遥测在无神器时跳过宿主创建，发奖、付费或读档有装备时按需创建。所有能力、坐骑和神器重绑避开双人切换窗口。插件异常由相应 Harmony 边界处理，英文告警按键去重。
+2. **玩家身份与重绑。** `SetupAsPlayer(id)` 登记 P1/P2，场景、活跃状态或身份变化使缓存失效。无缓存时以本地权限及较早实例优先，修正 P2 刚生成时 ID 默认为 0 且实例编号更小造成的误选。切换 Finalizer 恢复过渡标志、更新分屏状态并通知遥测重绑。P2 换马沿用原版坐骑与模型流程。
+3. **骑手生命周期。** 先在失活模板容器克隆骑手并停用，再挂到 P1 坐骑，补齐后才调用 `SetupPlayerModel`。入场与换马共用激活前的引用准备，预写能力所属玩家和 Gebel 的坐骑。修复过期的活动骑手、动画和火把引用，完成 `ResetAnimRefs` 与 Q 槽绑定。君主重绑用 `try/finally` 处理重入锁。
+4. **运行时 VFX 池。** 确认经典生态缺少跨生态 prefab 对应的池。只在经典运行时查池和建池，主动预热 Miriam 冰柱、Thor 雷击、Heimdal 和 Hel 粒子及幽灵、换君主和换神器的雕像效果。七参数 `Pool.SpawnGO` 为缺池对象开放按需建池，管理器未就绪时容许原版实例化。该路径同时覆盖碎冰、Gebel 蝙蝠烟雾和 Zangetsu 战吼粒子。
+5. **E 槽动画事件。** 独立神器宿主原本收不到当前骑手动画器上的 Unity 动画事件。在动画器上注入 `ArtifactAnimEventBridge`，跟踪经典宿主当次激活及其装备，实际事件优先消费。帧末补发尚在等待的原版事件，保留即时施法、引导和冷却，切换骑手、装备或双人状态时丢弃旧事件。经典同帧 Q/E 输入由成功触发的 Q 优先。
+6. **分屏 HUD。** 遥测统一复用 P1 解析，场景未变化且 P1 瞬态失活时保留有效快照。过渡完成后使绑定检查立即到期。两类 HUD 快照都携带分屏状态，上半屏左上安排完整主面板，底左安排 Q/W/E，左右 POI 用独立行号排布。F6 控制全部 HUD，F7 独立控制 POI。窗口狭窄或矮小时继续缩放，单人沿用原坐标。
+7. **验证。** Release 编译结果为 `0 Error(s)`，有 1 条既有 `MSB3246`。发布 DLL 与 Release DLL 逐字节一致。Windows 双人、实际特效及 DLC 回归按第六节第 4 条验收，当前待实机复验。 [问题分析与复验记录](WINDOWS_RUNTIME_REPORT.md)
+
 ---
 
 ## 六、Windows 端实机验证与 AI 接手指引
@@ -265,6 +275,10 @@ dotnet build KingdomThreeIslands.csproj -c Release -p:GameDir="<SteamLibrary>\st
 
 - **日志校验（`BepInEx\LogOutput.log`）**：确认输出 `KingdomThreeIslands runtime initialized.`、`HUD entered gameplay`、`HUD first draw`，且 Harmony 查找失败告警为 **0 条**，`Method unstripping failed` 异常为 **0 条**。
 - **HUD 与文字**：确认中文无底边裁切或方块乱码。难民营按营地聚合显示，避免单个难民的标记刷屏。
+- **本地双人防卡死**。分别从经典第 1 岛无神器档、经典第 2 或第 3 岛已装备神器档、Dead Lands 和 Norse Lands 进档。依次加入 P2、用 P2 移动和换马、离开并再次加入。确认分屏及暂停流程完成，P1 的 Q/W/E 和外观保持归属，P2 外观、坐骑和原版技能正常。日志无 `NullReferenceException`、`OnP2JoinLeave` 或 `P2StateChanged` 异常。
+- **双人 F6/F7**。确认日历、岛屿、季节、血月、经济、人口、耐力、主城科技、Q/W/E 与左右 POI 全部显示在 P1 上半屏安全区。缩小窗口检查 POI 两列、主面板与技能槽无重叠或跨分割线。F6 整套隐藏和重显，F7 独立开关 POI，退出双人回到原单人布局。加载双人存档时也应识别分屏。
+- **Q 槽实际 VFX**。第 1 岛 Miriam 挥鞭后连续生成冰柱，有碎冰且能冻结敌人。第 2 岛 Gebel 有蝙蝠与烟雾，玩家和坐骑正确隐藏，可再次按 Q 还原。第 3 岛 Zangetsu 战吼时显示粒子，附近友军出现增益染色。读档、换马和购买新君主后复测。
+- **E 槽实际 VFX**。分别装备 Thor、Heimdal、Hel 验证落雷、号角和赫尔幽灵实际发动。检查引导、取消和冷却，切换骑手或重新加入双人后仍只触发一次。单独按 Q 不应触发神器，单独按 E 不应发动君主技能。复测北欧 DLC 原版神器、雕像和特效。
 - **经典战役 1 岛**：开局自动为 `Miriam`。`Q` 触发原生冰霜技能并显示冷却条，按 `Esc` 暂停后冷却停止计时且技能无法触发。岛上仅有基础马。主城 4 级（市政厅）解锁银行家，无投石车且无法升至 5 级。`F8` 无反应。
 - **经典战役 2 岛**：地图集中生成多种特色坐骑（麋鹿、狮鹫、火蜥蜴、独角兽等）。修复采石场解锁石头科技后，主城可升至 5 级并解锁投石车工坊和长矛手，HUD 的 `长矛` 正常计数。森林中出现收窄至 `0.8x` 的 `Gebel` 解救雕像（`UnlockNewRulerStatue`）和切换祭坛（`ChangeRulerShop`），分别花金币解锁和切换后，`Q` 槽正常联动。确认雕像未挤占城墙、农田或难民营。
 - **经典战役 3 岛**：出现 `Zangetsu` 解救雕像和切换祭坛，7 级钢铁城堡解锁正常，血月周期与敌怪血量缩放生效。
