@@ -38,12 +38,12 @@
 - **跨平台**：严禁出现 `/home/...`、Linux 路径分隔符硬编码或 Linux 原生库依赖，确保编译出的 `KingdomThreeIslands.dll` 可直接用于 Windows。
 - **格式**：修改已有文件时保持原有代码格式，不做无关格式化。
 
-### 3. 当前代码清单（Milestone 1 已完成）
+### 3. 当前代码清单（Step 2.6 已完成编码）
 - 工程与配置：`KingdomThreeIslands.csproj`、`Directory.Build.props`、`src/PluginInfo.cs`、`src/Plugin.cs`、`src/Config/ModConfig.cs`
 - 核心底座：`src/Core/InteropAccessor.cs`、`src/Core/ModRuntimeHost.cs`、`src/Core/RuntimeServices.cs`
-- 业务模型：`src/Models/CampaignIslandModel.cs`、`src/Models/BloodMoonModel.cs`、`src/Models/EnemyScalingModel.cs`、`src/Models/AbilitySlotManager.cs`、`src/Models/HudTelemetryModel.cs`、`src/Models/HudStateDtos.cs`
+- 业务模型：`src/Models/CampaignIslandModel.cs`、`src/Models/BloodMoonModel.cs`、`src/Models/EnemyWavePoolModel.cs`、`src/Models/EnemyScalingModel.cs`、`src/Models/BerserkerModel.cs`、`src/Models/SteedPoolModel.cs`、`src/Models/RulerRosterModel.cs`、`src/Models/ArtifactRosterModel.cs`、`src/Models/AbilitySlotManager.cs`、`src/Models/HudTelemetryModel.cs`、`src/Models/HudStateDtos.cs`
 - UI 与交互：`src/Presenters/HudPresenter.cs`、`src/Views/HudOverlayView.cs`
-- Harmony 补丁：`src/Patches/CampaignPatches.cs`、`src/Patches/BloodMoonPatches.cs`、`src/Patches/EnemyHealthPatches.cs`、`src/Patches/AbilityPatches.cs`
+- Harmony 补丁：`src/Patches/CampaignPatches.cs`、`src/Patches/BloodMoonPatches.cs`、`src/Patches/EnemyWavePoolPatches.cs`、`src/Patches/EnemyHealthPatches.cs`、`src/Patches/BerserkerPatches.cs`、`src/Patches/SteedPoolPatches.cs`、`src/Patches/RulerPatches.cs`、`src/Patches/ArtifactPatches.cs`、`src/Patches/AbilityPatches.cs`
 
 ---
 
@@ -57,8 +57,8 @@
 | **Step 2.2** | 主城 0~7 级与解锁校验 | 主城升级上限、工坊与高级兵种屋门槛仅用于经典战役。HUD 在全地图读取科技进度 | 核对经典战役 4/5 级解锁、6→7 级升级及 DLC 原版门槛 |
 | **Step 2.3** | 2 岛多坐骑集中投放 | 经典 1 岛限制为基础战马，经典 2 岛复用原版点位并补齐至 4 种特色坐骑。经典 3 岛及 DLC 沿用原版生成 | 核对经典 1/2/3 岛与 DLC 的坐骑点位及实际生成结果 |
 | **Step 2.4** | 3 位君主能力与切换（Q 槽位） | 经典战役由 Miriam 开局，第 2、3 岛分别使用原版雕像解救 Gebel、Zangetsu，并通过原版商店支付金币切换。地块以 0.8× 收窄，Q 槽读取原生冷却 | 核对解救、金币扣除、读档、技能绑定，以及 DLC 原版君主与商店 |
-| **Step 2.5** | 坐骑与神器能力接入（W / E 槽位） | 接入坐骑专属能力（W 槽位）与 3 种神器能力（E 槽位） | W / E 槽位独立冷却、触发与 HUD 展示正常 |
-| **Step 2.6** | 狂战士强化与全怪物池梯度 | 完善北欧狂战士逻辑与 1/2/3 岛全怪物池刷怪梯度、拆门反扑血月联动 | 三岛怪物梯度、拆门血月与狂战士行为符合预期 |
+| **Step 2.5** | 坐骑与神器能力接入（W / E 槽位） | 接入坐骑专属能力（W 槽位）与 3 种神器能力（E 槽位） | 代码已完成，待 Windows 实机验证 |
+| **Step 2.6** | 狂战士强化与全怪物池梯度 | 完善北欧狂战士逻辑与 1/2/3 岛全怪物池刷怪梯度、拆门反扑血月联动 | 代码已完成，待 Windows 实机验证 |
 
 ---
 
@@ -216,13 +216,33 @@ The Release build passed with `0 Error(s)`. Deployment and final in-game verific
 - 配置中的生态覆盖仅应用于经典战役的加载请求。DLC 沿用原版君主外观、交易、地图与游戏规则。
 - 实机验收待核对经典第 2、3 岛的放置与返航读档、原版解救状态、金币扣除、Q 槽冷却和 DLC 的原版行为。
 
+### 15. Step 2.5 坐骑 W 槽与经典神器 E 槽
+
+- 完成坐骑 W 槽中文映射、自动技能防触发、换马与下马残留清理，以及经典三神器 E 槽的 `0.8x` 原版地块克隆注入、独立宿主共存、真实冷却和取消同步。奖励、商店、读档和跨岛流程均回写神器进度模型，HUD 补充力量之石与神器 POI。
+- `dotnet build KingdomThreeIslands.csproj -c Release --no-restore` 编译自检通过，结果为 `0 Error(s)`，仅有既有 `MSB3246` 警告。游戏内 Windows 实机验证待完成。
+
+### 16. Step 2.6 三岛怪物池与狂战士
+
+- 经典三岛按岛屿、天数和波次调整全怪物池梯度，并共享当夜双侧的巨人等精英配额。原版同日拆门反扑在实际调度时消费待触发标记，防止次日重复反扑。
+- 第 2、3 岛解锁石头科技并升至 5 级主城后，原版商店规划器在有空位时放置狂战士药水屋。空闲工匠饮用购得的药水，转职为双斧狂战士。
+- 狂战士贤者的 0.8× 地块优先投放第 2 岛，第 3 岛为符合条件的旧档补位。贤者可将 4 级石塔改造为狂战士塔，原版支付每次扣 4 金币，库存由原版火塔存档保存。双斧狂战士认领并饮用强化药水后晋升为巨斧形态。
+- 巨斧狂战士首次遭受致命重击时恢复双斧形态并获得 0.6 秒伤害保护。双斧狂战士遭受致命重击时走原版平民退役流程，缺少原版生成时原位补生。巨斧数按战役起始时间、生态和岛屿独立存储，新一代清零。
+- Release 编译自检通过，结果为 `0 Error(s)`，仅有既有 `MSB3246` 警告。源码路径、日志语言和两组 Harmony 补丁的经典战役守卫通过静态检查。使用临时替身运行的模型断言覆盖药水认领、升降级、保护窗和进度恢复。药水屋放置、贤者改造、支付、受击退役、跨岛读档及 DLC 回归均待 Windows 游戏内验证。
+
+### 17. Windows 首启补丁与经典战役君主 Q 槽
+
+- **首启崩溃**。Metadata v39 中不完整的属性定义触发了 build 793 内置 Cpp2IL 的空引用。将已验证的 `Cpp2IL.Core.dll` 与 `LibCpp2IL.dll` 成对打包到仓库，并附适用版本及覆盖步骤。 [运行时补丁说明](dist/bepinex-core-patch/README.md)
+- **Miriam 开局缺 Q**。经典生态缺少 Dead Lands 君主骑手并回退皮肤。原生技能挂在坐骑下，原绑定只查玩家子层级，首帧失败后也未重试。现按坐骑补齐三位原生骑手，保留经典生态下的对应皮肤，沿骑手和坐骑解析能力及玩家。Q 槽绑定成功后才标记完成，失败时等待 0.5 秒重试，换马时重新检查，并同步独立的神器 E 槽。
+- **`RulerAbility.Start` 告警**。原挂钩查询了基类缺失的方法。现挂接基类实际存在的 `Awake`、`OnEnable`、`OnDisable`，以及 Miriam、Zangetsu 和 Alfred 子类的 `Start`。
+- 三项修复均待使用本轮产物在 Windows 实机复验。 [Windows 实机问题记录](WINDOWS_RUNTIME_REPORT.md)
+
 ---
 
 ## 六、Windows 端实机验证与 AI 接手指引
 
 ### 1. 产物与部署方式
 
-- 仓库已附带最新编译产物 `dist/KingdomThreeIslands.dll`（目标框架 `net6.0`）。将其复制到 `<SteamLibrary>\steamapps\common\Kingdom Two Crowns\BepInEx\plugins\KingdomThreeIslands.dll`，然后通过 Steam 启动游戏进行验证。
+- 本轮预编译插件在 `dist/KingdomThreeIslands.dll`，本地 Release 构建输出在 `bin/Release/net6.0/KingdomThreeIslands.dll`。进行 Windows 实机验证时，将插件 DLL 复制到 `<GameDir>\BepInEx\plugins\KingdomThreeIslands.dll`，然后通过 Steam 启动游戏。
 - 如需在 Windows 本机重编，从仓库根目录执行以下命令。
 
 ```powershell
@@ -231,13 +251,13 @@ dotnet build KingdomThreeIslands.csproj -c Release -p:GameDir="<SteamLibrary>\st
 
 ### 2. Windows 环境前置注意（Unity 6000.3.8f1 / Metadata v39）
 
-- 安装 `BepInEx 6 (Unity.IL2CPP win-x64)`。
-- 若首次生成 `BepInEx/interop/` 时遇到 Cpp2IL 空指针崩溃（`AndroidManager+<_InitiateSignIn>d__21_Server ... Il2CppPropertyDefinition.get_RawPropertyType()`），按本文件第五节第 2 条为 Cpp2IL（`558ddd9`）应用 Issue #471 空值补丁，并替换 `BepInEx/core/` 下的 `Cpp2IL.Core.dll` 和 `LibCpp2IL.dll`。
+- 安装 BepInEx `6.0.0-be.793+dbc82f0`（Unity.IL2CPP win-x64）。
+- 关闭游戏并备份原 DLL。从仓库 `dist/bepinex-core-patch/` 直接复制预编译的 `Cpp2IL.Core.dll` 和 `LibCpp2IL.dll`，成对覆盖 `<GameDir>\BepInEx\core\` 中的同名文件，再通过 Steam 启动游戏。补丁适用于 Unity `6000.3.8f1` / IL2CPP Metadata v39。 [运行时补丁说明](dist/bepinex-core-patch/README.md)
 
-### 3. 当前版本功能边界（Step 2.1 ~ Step 2.4 已完成编码）
+### 3. 当前版本功能边界（Step 2.1 ~ Step 2.6 已完成编码）
 
 - **全地图/全 DLC 通用**：中文 HUD 显示日历、季节、经济、7 类人口、坐骑耐力、主城等级与科技和 POI 标记，并显示原生 `Q`/`W`/`E` 技能槽冷却。`F6` 开关 HUD，`F7` 开关 POI，键盘热键不影响手柄操作。
-- **仅限经典战役（Classic / Oak & Birch）修改玩法与地图**：主城 0~7 级与科技门禁、第 2 岛多坐骑集中投放、三岛血月周期与拆门反扑、第 3 岛敌怪血量倍率，以及 3 位君主的原版雕像解锁与金币切换。已禁用 `F8` 免费切换君主。**所有 DLC 100% 保持原版玩法与地图生成不变。**
+- **仅限经典战役（Classic / Oak & Birch）修改玩法与地图**：主城 0~7 级与科技门禁、第 2 岛多坐骑集中投放、三岛怪物池梯度、血月周期与拆门反扑、第 3 岛敌怪血量倍率、3 位君主的原版雕像解锁与金币切换、经典神器，以及狂战士药水屋、贤者和狂战士塔。已禁用 `F8` 免费切换君主。**所有 DLC 100% 保持原版玩法与地图生成不变。**
 
 ### 4. Windows 端实机验收清单
 
@@ -248,8 +268,6 @@ dotnet build KingdomThreeIslands.csproj -c Release -p:GameDir="<SteamLibrary>\st
 - **经典战役 1 岛**：开局自动为 `Miriam`。`Q` 触发原生冰霜技能并显示冷却条，按 `Esc` 暂停后冷却停止计时且技能无法触发。岛上仅有基础马。主城 4 级（市政厅）解锁银行家，无投石车且无法升至 5 级。`F8` 无反应。
 - **经典战役 2 岛**：地图集中生成多种特色坐骑（麋鹿、狮鹫、火蜥蜴、独角兽等）。修复采石场解锁石头科技后，主城可升至 5 级并解锁投石车工坊和长矛手，HUD 的 `长矛` 正常计数。森林中出现收窄至 `0.8x` 的 `Gebel` 解救雕像（`UnlockNewRulerStatue`）和切换祭坛（`ChangeRulerShop`），分别花金币解锁和切换后，`Q` 槽正常联动。确认雕像未挤占城墙、农田或难民营。
 - **经典战役 3 岛**：出现 `Zangetsu` 解救雕像和切换祭坛，7 级钢铁城堡解锁正常，血月周期与敌怪血量缩放生效。
+- **Step 2.6 经典狂战士**：核对 5 级主城药水屋与长矛手商店共存、空闲工匠转职、狂战士贤者第 2 岛与旧档第 3 岛补位、4 级石塔改造和 4 金币扣费。确认无双斧时禁止付费、强化药水可认领、巨斧降级后 0.6 秒内挡住后续伤害、再次致命受击退回平民。验证切岛、同岛重载及换代后的库存与巨斧数。
+- **Step 2.6 经典怪物池**：核对各岛常规夜、周期血月和拆门反扑的怪物梯度，确认第 2 岛血月双侧合计 1 只巨人，拆门当日原版反扑后次日黎明无重复反扑。
 - **任意 DLC（如北欧之地 / 奥林匹斯的召唤 / 死亡之地）**：确认真实岛屿号、HUD 统计和原生技能展示正常，坐骑、主城、血月和地图生成均沿用原版规则。
-
-### 5. 后续未实施计划
-
-- 待本轮 Windows 实机验证通过后，继续按小步单点计划推进 **Step 2.5（坐骑 W 槽与神器 E 槽接入）** 和 **Step 2.6（狂战士强化与全怪物池梯度）**。

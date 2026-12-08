@@ -11,6 +11,8 @@ public static class RuntimeServices
     public static ModConfig? Config { get; private set; }
     public static CampaignIslandModel? Campaign { get; private set; }
     public static BloodMoonModel? BloodMoon { get; private set; }
+    public static EnemyWavePoolModel? EnemyWavePool { get; private set; }
+    public static BerserkerModel? Berserkers { get; private set; }
     public static EnemyScalingModel? EnemyScaling { get; private set; }
     public static AbilitySlotManager? Abilities { get; private set; }
     public static InteropAccessor? Interop { get; private set; }
@@ -27,9 +29,23 @@ public static class RuntimeServices
     {
         IsInGameplay = false;
         GameplaySceneHandle = -1;
+        EnemyWavePool?.ResetForIslandChange();
+        Berserkers?.ClearSceneRuntimeState();
     }
 
     /// <summary>设置补丁所需的共享服务引用。</summary>
-    public static void Initialize(ManualLogSource log, ModConfig config, CampaignIslandModel campaign, BloodMoonModel bloodMoon, EnemyScalingModel enemyScaling, AbilitySlotManager abilities, InteropAccessor interop)
-    { Log = log; Config = config; Campaign = campaign; BloodMoon = bloodMoon; EnemyScaling = enemyScaling; Abilities = abilities; Interop = interop; }
+    public static void Initialize(ManualLogSource log, ModConfig config, CampaignIslandModel campaign,
+        BloodMoonModel bloodMoon, EnemyWavePoolModel enemyWavePool, BerserkerModel berserkers, EnemyScalingModel enemyScaling,
+        AbilitySlotManager abilities, InteropAccessor interop)
+    {
+        Log = log;
+        Config = config;
+        Campaign = campaign;
+        BloodMoon = bloodMoon;
+        EnemyWavePool = enemyWavePool;
+        Berserkers = berserkers;
+        EnemyScaling = enemyScaling;
+        Abilities = abilities;
+        Interop = interop;
+    }
 }

@@ -29,12 +29,14 @@ public sealed class HudTelemetryModel
     private bool _loggedGameplayEntry;
     private bool _syncedSceneCalendar;
     private bool _ensuredSceneRuler;
+    private float _nextRulerEnsureRetry;
     private Player? _cachedPlayer;
     private Director? _cachedDirector;
     private Wallet? _cachedWallet;
     private Banker? _cachedBanker;
     private Castle? _cachedCastle;
     private Steed? _cachedSteed;
+    private Player? _steedSlotPlayer;
     private Portal[] _cachedPortals = Array.Empty<Portal>();
     private (int Civilians, int Craftsmen, int Archers, int Farmers, int Spearmen, int Berserkers, int Knights) _cachedPopulation;
     private readonly List<(string Label, Component Target)> _cachedPoiTargets = new();
@@ -128,12 +130,7 @@ public sealed class HudTelemetryModel
         }
 
         if (hudVisible || !_loggedGameplayEntry) CampaignPatches.SyncFromActiveSave();
-        if (_campaign.IsClassicCampaign && !_ensuredSceneRuler && InteropAccessor.IsAlive(player))
-        {
-            _ensuredSceneRuler = true;
-            RulerPatches.EnsurePlayerOneRulerReady(player);
-            InvalidateAbilitiesCache();
-        }
+        var activePlayer = player!;
         if (!_loggedGameplayEntry)
         {
             _loggedGameplayEntry = true;
@@ -170,9 +167,19 @@ public sealed class HudTelemetryModel
             }
         }
 
+        var steed = hudVisible || _campaign.IsClassicCampaign ? CaptureSteed(activePlayer, refreshOptionalSingletons) : default;
+        if (_campaign.IsClassicCampaign && !_ensuredSceneRuler && now >= _nextRulerEnsureRetry)
+        {
+            if (RulerPatches.EnsurePlayerOneRulerReady(activePlayer))
+            {
+                _ensuredSceneRuler = true;
+                InvalidateAbilitiesCache();
+            }
+            else _nextRulerEnsureRetry = now + 0.5f;
+        }
+        ArtifactPatches.EnsurePlayerOneArtifactReady(activePlayer);
         if (!hudVisible) return new HudViewState { IsInGameplay = true, ShowPoi = false };
 
-        var activePlayer = player!;
         if (!InteropAccessor.IsAlive(_cachedCastle) || !_cachedCastle!.gameObject.activeInHierarchy)
             _cachedCastle = CampaignPatches.FindActiveCastle(allowScan: refreshOptionalSingletons);
         if (InteropAccessor.IsAlive(_cachedCastle)) _campaign.SetCastleLevel((int)_cachedCastle!.level);
@@ -184,8 +191,6 @@ public sealed class HudTelemetryModel
                 : null;
         var bank = Math.Max(0, _cachedBanker?._stashedCoins ?? 0);
         var interest = bank < 3 ? 0 : Math.Min(8, (int)Math.Ceiling(bank * 0.07d));
-        var steed = CaptureSteed(activePlayer, refreshOptionalSingletons);
-
         if (now >= _nextAbilityRefresh) RefreshAbilities(now);
 
         return new HudViewState
@@ -233,6 +238,7 @@ public sealed class HudTelemetryModel
         _loggedGameplayEntry = false;
         _syncedSceneCalendar = false;
         _ensuredSceneRuler = false;
+        _nextRulerEnsureRetry = 0f;
         _nextRefresh = 0f;
         _nextPlayerProbe = 0f;
         _nextDirectorProbe = 0f;
@@ -247,6 +253,7 @@ public sealed class HudTelemetryModel
         _cachedBanker = null;
         _cachedCastle = null;
         _cachedSteed = null;
+        _steedSlotPlayer = null;
         _cachedPortals = Array.Empty<Portal>();
         _cachedPopulation = default;
         _cachedPoiTargets.Clear();
@@ -323,8 +330,9 @@ public sealed class HudTelemetryModel
 
     private SteedStaminaViewData CaptureSteed(Player player, bool allowScan)
     {
+        var previousSteed = _cachedSteed;
         var steed = player.steed;
-        if (!InteropAccessor.IsAlive(steed))
+        if (!InteropAccessor.IsAlive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player))
         {
             steed = null;
             if (InteropAccessor.IsAlive(_cachedSteed) && InteropAccessor.SameNativeObject(_cachedSteed!.Rider, player))
@@ -334,6 +342,18 @@ public sealed class HudTelemetryModel
                     InteropAccessor.IsAlive(candidate) && InteropAccessor.SameNativeObject(candidate.Rider, player));
         }
         _cachedSteed = steed;
+        var steedChanged = !InteropAccessor.SameNativeObject(previousSteed, steed);
+        if (_campaign.IsClassicCampaign && steedChanged)
+        {
+            _ensuredSceneRuler = false;
+            _nextRulerEnsureRetry = 0f;
+        }
+        if (!InteropAccessor.SameNativeObject(_steedSlotPlayer, player) || steedChanged)
+        {
+            _steedSlotPlayer = player;
+            AbilityPatches.SyncPlayerOneSteed(player, steed);
+            InvalidateAbilitiesCache();
+        }
         if (!InteropAccessor.IsAlive(steed)) return default;
 
         var steedId = steed!.GetInstanceID();
@@ -407,11 +427,18 @@ public sealed class HudTelemetryModel
         CollectPoi<PayableBoat>("船只");
         CollectPoi<BeggarCamp>("难民营");
         CollectPoi<Merchant>("商人");
-        CollectPoi<Hermit>("隐士");
+        foreach (var hermit in UnityEngine.Object.FindObjectsOfType<Hermit>())
+        {
+            var isBerserkerHermit = InteropAccessor.IsAlive(hermit) && RuntimeServices.Campaign?.IsClassicCampaign == true &&
+                hermit.Type == Hermit.HermitType.Fire;
+            AddTarget(isBerserkerHermit ? "狂战士贤者" : "隐士", hermit);
+        }
         CollectPoi<Statue>("雕像");
         CollectPoi<SteedSpawn>("坐骑");
         CollectPoi<Chest>("宝箱");
         CollectPoi<PayableGemChest>("宝箱");
+        CollectPoi<ChangeItemOfPowerShop>("力量之石");
+        CollectPoi<ItemOfPowerReward>("神器");
 
         void CollectPoi<T>(string label) where T : Component
         {
@@ -422,7 +449,7 @@ public sealed class HudTelemetryModel
 
         void AddTarget(string label, Component target)
         {
-            if (!InteropAccessor.IsAlive(target)) return;
+            if (!IsVisiblePoi(target)) return;
             var gameObject = target.gameObject;
             if (gameObject.activeInHierarchy && seen.Add(gameObject.GetInstanceID()))
                 _cachedPoiTargets.Add((label, target));
@@ -438,7 +465,7 @@ public sealed class HudTelemetryModel
         for (var i = 0; i < _cachedPoiTargets.Count; i++)
         {
             var (label, target) = _cachedPoiTargets[i];
-            if (!InteropAccessor.IsAlive(target) || !target.gameObject.activeInHierarchy) continue;
+            if (!IsVisiblePoi(target) || !target.gameObject.activeInHierarchy) continue;
 
             var position = target.transform.position;
             var deltaX = position.x - playerPosition.x;
@@ -454,6 +481,9 @@ public sealed class HudTelemetryModel
         markers.Sort((a, b) => a.Distance.CompareTo(b.Distance));
         return markers;
     }
+
+    private static bool IsVisiblePoi(Component target) => InteropAccessor.IsAlive(target) &&
+        (target is not ItemOfPowerReward reward || (reward.isActiveAndEnabled && !reward._collected));
 
     private Portal[] ObservePortalCount()
     {

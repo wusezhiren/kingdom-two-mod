@@ -4,17 +4,21 @@ using KingdomThreeIslands.Core;
 using KingdomThreeIslands.Models;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using Biomes = BiomeHolder.Biomes;
 
 namespace KingdomThreeIslands.Patches;
 
 /// <summary>同步君主存档、外观和一号玩家的角色技能。</summary>
 internal static class RulerPatches
 {
+    private static readonly MonarchType[] ClassicRiderModels = { MonarchType.Miriam, MonarchType.Gebel, MonarchType.Zangetsu };
+
     internal static bool IsApplyingRuler { get; private set; }
 
-    internal static void EnsurePlayerOneRulerReady(Player? player)
+    internal static bool EnsurePlayerOneRulerReady(Player? player)
     {
-        if (RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign || !AbilityPatches.IsPlayerOne(player)) return;
+        if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign ||
+            !AbilityPatches.IsPlayerOne(player)) return false;
         var save = CampaignSaveData.current;
         if (InteropAccessor.IsAlive(save))
         {
@@ -47,59 +51,139 @@ internal static class RulerPatches
                 IsApplyingRuler = false;
             }
         }
-        if (InteropAccessor.IsAlive(player))
-        {
-            campaign.Rulers.TrySyncFromMonarchType(player.model);
-            BindPlayerOneAbility(player, player.model);
-        }
+        if (!InteropAccessor.IsAlive(player)) return false;
+        var steed = player.steed;
+        EnsureClassicSteedRiders(steed);
+        EnsureActiveRiderVisual(steed, player.model);
+        campaign.Rulers.TrySyncFromMonarchType(player.model);
+        var bound = BindPlayerOneAbility(player, player.model);
+        if (bound) ArtifactPatches.EnsurePlayerOneArtifactReady(player);
+        return bound;
     }
 
     private static void RebindPlayerOneRuler(Player? player)
     {
-        if (RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign || IsApplyingRuler || !RuntimeServices.IsInGameplay ||
+        if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign ||
+            IsApplyingRuler || !RuntimeServices.IsInGameplay ||
             RuntimeServices.GameplaySceneHandle != SceneManager.GetActiveScene().handle || !AbilityPatches.IsPlayerOne(player))
             return;
 
-        campaign.Rulers.TrySyncFromMonarchType(player!.model);
+        var steed = player!.steed;
+        EnsureClassicSteedRiders(steed);
+        EnsureActiveRiderVisual(steed, player.model);
+        campaign.Rulers.TrySyncFromMonarchType(player.model);
         BindPlayerOneAbility(player, player.model);
+        ArtifactPatches.EnsurePlayerOneArtifactReady(player);
     }
 
-    private static void BindPlayerOneAbility(Player player, MonarchType model)
+    private static void EnsureClassicSteedRiders(Steed? steed)
+    {
+        if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(steed)) return;
+        var pairs = steed!._riderObjectPairs;
+        var riders = steed._steedRiders;
+        if (!InteropAccessor.IsAlive(pairs) || !InteropAccessor.IsAlive(riders)) return;
+
+        var data = RiderData.Inst;
+        var anchor = steed.riderAnchor;
+        if (!InteropAccessor.IsAlive(anchor)) anchor = steed.transform;
+        foreach (var model in ClassicRiderModels)
+        {
+            var pairedObject = pairs.ContainsKey(model) ? pairs[model] : null;
+            Rider? rider = null;
+            foreach (var candidate in riders)
+            {
+                if (!InteropAccessor.IsAlive(candidate) || candidate.riderModel != model) continue;
+                rider = candidate;
+                break;
+            }
+
+            if (InteropAccessor.IsAlive(pairedObject))
+            {
+                if (!InteropAccessor.IsAlive(rider))
+                {
+                    rider = pairedObject!.GetComponent<Rider>();
+                    if (InteropAccessor.IsAlive(rider)) riders.Add(rider!);
+                }
+                continue;
+            }
+
+            if (!InteropAccessor.IsAlive(rider))
+            {
+                if (!InteropAccessor.IsAlive(data)) continue;
+                var prefab = data!.GetRiderPrefab(model);
+                if (!InteropAccessor.IsAlive(prefab)) continue;
+                rider = UnityEngine.Object.Instantiate(prefab, anchor, false);
+                rider.gameObject.SetActive(false);
+                riders.Add(rider);
+            }
+            pairs[model] = rider!.gameObject;
+        }
+    }
+
+    private static void EnsureActiveRiderVisual(Steed? steed, MonarchType model)
+    {
+        if (!InteropAccessor.IsAlive(steed)) return;
+        var rider = steed!.activeRider;
+        if (InteropAccessor.IsAlive(rider) && rider!.riderModel == model && rider.gameObject.activeSelf) return;
+        TrySetRiderVisual(steed, model);
+    }
+
+    private static void TrySetRiderVisual(Steed steed, MonarchType model)
+    {
+        var pairs = steed._riderObjectPairs;
+        if (InteropAccessor.IsAlive(pairs) && pairs.ContainsKey(model) && InteropAccessor.IsAlive(pairs[model]))
+            steed.SetActiveRiderVisual(model);
+    }
+
+    private static bool BindPlayerOneAbility(Player player, MonarchType model)
     {
         var slots = RuntimeServices.Abilities;
-        if (slots is null) return;
+        var steed = player.steed;
+        if (slots is null || !InteropAccessor.IsAlive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player) ||
+            !RulerRosterModel.Contains(model)) return false;
 
         var nativeName = model + "RulerAbility";
-        var abilities = player.GetComponentsInChildren<RulerAbility>(true);
-        RulerAbility? matchingAbility = null;
-        if (InteropAccessor.IsAlive(abilities))
+        RulerAbility? inactiveMatch = null;
+        var ability = FindOnRider(player._activeRider) ?? FindOnRider(steed!.activeRider);
+        var riders = steed!._steedRiders;
+        if (ability is null && InteropAccessor.IsAlive(riders))
         {
-            for (var i = 0; i < abilities.Length; i++)
+            foreach (var rider in riders)
             {
-                var ability = abilities[i];
-                if (!InteropAccessor.IsAlive(ability) || ability.TryCast<Rulers.ItemBasedRulerAbility>() is not null) continue;
-                if (InteropAccessor.GetNativeTypeName(ability) != nativeName)
-                    continue;
-                matchingAbility ??= ability;
-                // 重建模型期间，旧模型的能力可能仍留在层级中。
-                if (!ability.isActiveAndEnabled) continue;
-                AbilityPatches.BindRuler(ability);
-                return;
+                ability = FindOnRider(rider);
+                if (ability is not null) break;
             }
         }
+        ability ??= FindActiveAbility(steed.GetComponentsInChildren<RulerAbility>(true)) ??
+            FindActiveAbility(player.GetComponentsInChildren<RulerAbility>(true)) ?? inactiveMatch;
+        if (!InteropAccessor.IsAlive(ability)) return false;
 
-        if (matchingAbility is not null)
+        ability!.player = player;
+        if (ability.TryCast<GebelRulerAbility>() is { } gebel) gebel.steed = steed;
+        if (!ability.isActiveAndEnabled) TrySetRiderVisual(steed, model);
+        if (!ability.isActiveAndEnabled) return false;
+
+        // 使用原版流程从游戏玩家解析对应的 Rewired 输入玩家。
+        ability.UpdateControllerInput();
+        AbilityPatches.BindRuler(ability);
+        return slots.GetHandler(AbilitySlotType.CharacterQ) is GameAbilitySlotHandler handler &&
+            InteropAccessor.SameNativeObject(handler.Owner, ability);
+
+        RulerAbility? FindOnRider(Rider? rider) => InteropAccessor.IsAlive(rider)
+            ? FindActiveAbility(rider!.GetComponentsInChildren<RulerAbility>(true)) : null;
+
+        RulerAbility? FindActiveAbility(IEnumerable<RulerAbility> abilities)
         {
-            AbilityPatches.BindRuler(matchingAbility);
-            return;
+            if (!InteropAccessor.IsAlive(abilities)) return null;
+            foreach (var candidate in abilities)
+            {
+                if (!InteropAccessor.IsAlive(candidate) || candidate.TryCast<Rulers.ItemBasedRulerAbility>() is not null ||
+                    InteropAccessor.GetNativeTypeName(candidate) != nativeName) continue;
+                if (candidate.isActiveAndEnabled) return candidate;
+                inactiveMatch ??= candidate;
+            }
+            return null;
         }
-
-        if (slots.GetHandler(AbilitySlotType.CharacterQ) is GameAbilitySlotHandler { Owner: RulerAbility bound } &&
-            InteropAccessor.IsAlive(bound) && bound.isActiveAndEnabled && InteropAccessor.GetNativeTypeName(bound) == nativeName &&
-            InteropAccessor.SameNativeObject(AbilityPatches.ResolveRulerPlayer(bound), player)) return;
-
-        RuntimeServices.Interop?.WarnOnce("RulerAbility." + model, "No native character ability was created for player one.");
-        slots.Unregister(AbilitySlotType.CharacterQ);
     }
 
     internal static MethodBase? FindOptionalTarget(Type type, string name, params Type[] parameters)
@@ -108,6 +192,43 @@ internal static class RulerPatches
         if (method is null)
             RuntimeServices.Interop?.WarnOnce(type.Name + "." + name, "Skipping the optional ruler hook.");
         return method;
+    }
+
+    /// <summary>原版坐骑初始化后补齐经典战役的君主骑手。</summary>
+    [HarmonyPatch(typeof(Steed), nameof(Steed.InitializeBiomeSpecificRulers))]
+    private static class SteedInitializeRulersPatch
+    {
+        private static void Postfix(Steed __instance)
+        {
+            if (!CampaignPatches.IsClassicBiomeActive()) return;
+            EnsureClassicSteedRiders(__instance);
+        }
+    }
+
+    /// <summary>一号玩家换马后同步经典君主外观和技能。</summary>
+    [HarmonyPatch(typeof(Steed), nameof(Steed.SetMode), typeof(SteedMode), typeof(Player))]
+    private static class SteedSetModePatch
+    {
+        private static void Postfix(Steed __instance, Player __1)
+        {
+            if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance)) return;
+            EnsureClassicSteedRiders(__instance);
+            if (!InteropAccessor.SameNativeObject(__instance.Rider, __1) || !AbilityPatches.IsPlayerOne(__1) ||
+                !RulerRosterModel.Contains(__1.model)) return;
+            EnsureActiveRiderVisual(__instance, __1.model);
+            if (InteropAccessor.SameNativeObject(__1.steed, __instance)) RebindPlayerOneRuler(__1);
+        }
+    }
+
+    /// <summary>经典战役保留三位君主的原生皮肤。</summary>
+    [HarmonyPatch(typeof(RiderData), nameof(RiderData.GetSkinFallbackModel), typeof(Biomes), typeof(MonarchType))]
+    private static class RiderDataSkinFallbackPatch
+    {
+        private static void Postfix(Biomes __0, MonarchType __1, ref MonarchType __result)
+        {
+            if (!CampaignPatches.IsClassicBiomeActive() || __0 != Biomes.OakAndBirch || !RulerRosterModel.Contains(__1)) return;
+            __result = __1;
+        }
     }
 
     /// <summary>重建玩家模型后重新绑定角色能力。</summary>

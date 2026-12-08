@@ -15,6 +15,7 @@ public sealed class CampaignIslandModel
     public int FurthestReachedIslandIndex { get; private set; }
     public bool IsClassicCampaign { get; private set; }
     public RulerRosterModel Rulers { get; } = new();
+    public ArtifactRosterModel Artifacts { get; } = new();
 
     /// <summary>返回限制在有效区间内的当前岛屿索引。</summary>
     public int CurrentIslandIndex => IsClassicCampaign ? Math.Clamp(_currentIslandIndex, 0, MaxIslandCount - 1) : Math.Max(0, _currentIslandIndex);
@@ -67,6 +68,7 @@ public sealed class CampaignIslandModel
             Rulers.SyncProgress(FurthestReachedIslandIndex, resetClassicProgress);
         }
         else FurthestReachedIslandIndex = Math.Max(nextIslandIndex, furthestIslandIndex);
+        if (campaignChanged || !isClassicCampaign) Artifacts.Reset();
         if (campaignChanged || _currentIslandIndex != nextIslandIndex) SetCastleLevel(0);
         if (furthestTechAge != TechAgeLevel.None || campaignChanged) SetFurthestTechAge(furthestTechAge);
 

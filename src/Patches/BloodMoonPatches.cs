@@ -1,5 +1,4 @@
 using HarmonyLib;
-using System.Reflection;
 using KingdomThreeIslands.Core;
 using KingdomThreeIslands.Models;
 using UnityEngine.SceneManagement;
@@ -21,22 +20,36 @@ internal static class BloodMoonDayStartPatch
         CampaignPatches.SyncFromActiveSave();
         var island = campaign.CurrentIslandIndex;
         var director = ResolveDirector(__instance);
-        var actualDay = director is null ? 0 : ReadActualDay(director);
-        var season = director is null ? SeasonType.Spring : ReadCurrentSeason(director);
+        var hasDirector = InteropAccessor.IsAlive(director);
+        var actualDay = hasDirector ? ReadActualDay(director!) : 0;
+        var season = hasDirector ? ReadCurrentSeason(director!) : SeasonType.Spring;
         var day = actualDay > 0 ? actualDay : model.AdvanceDay();
         model.Synchronize(day, season);
-        if (!campaign.IsClassicCampaign) return;
+        if (!CampaignPatches.IsClassicBiomeActive() || !campaign.IsClassicCampaign) return;
         var min = island switch { 0 => config.Island1BloodMoonMinDays.Value, 1 => config.Island2BloodMoonMinDays.Value, _ => config.Island3BloodMoonMinDays.Value };
         var max = island switch { 0 => config.Island1BloodMoonMaxDays.Value, 1 => config.Island2BloodMoonMaxDays.Value, _ => config.Island3BloodMoonMaxDays.Value };
         if (model.NextPeriodicBloodMoonDay == 0) model.Schedule(island, day, min, max);
-        model.EvaluateDay(island, day, min, max, config.AlwaysRetaliateOnPortalDestroyed.Value);
+        var alreadyTriggeredToday = RuntimeServices.EnemyWavePool?.ConsumeSameDayRetaliationFlag(day) == true;
+        var allowRetaliation = config.AlwaysRetaliateOnPortalDestroyed.Value;
+        if (!allowRetaliation) model.ConsumePendingRetaliation(false);
+        var moon = model.EvaluateDay(island, day, min, max, allowRetaliation);
+        if (moon == BloodMoonType.Retaliation)
+        {
+            // 已有原生队列时只推进倒计时，避免为同一扇门再加一轮。
+            __instance._retaliationsQueued = Math.Max(1, __instance._retaliationsQueued);
+            __instance._retaliationCountdown = 0f;
+        }
+        else if (alreadyTriggeredToday)
+        {
+            model.ConsumePendingRetaliation(true);
+        }
         ApplyNativeBloodMoonState(__instance, model.TonightMoonType);
     }
 
     /// <summary>将模型裁决写回原生敌怪调度状态。</summary>
     private static void Postfix(EnemyManager __instance)
     {
-        if (Core.RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
+        if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
         if (Core.RuntimeServices.BloodMoon is { } model)
             ApplyNativeBloodMoonState(__instance, model.TonightMoonType);
     }
@@ -65,30 +78,19 @@ internal static class BloodMoonDayStartPatch
 
     private static void ApplyNativeBloodMoonState(EnemyManager manager, BloodMoonType type)
     {
-        manager._isRedMoon_k__BackingField = type != BloodMoonType.None;
-        if (type == BloodMoonType.Retaliation)
-        {
-            manager._retaliationsQueued = Math.Max(1, manager._retaliationsQueued);
-            manager._retaliationCountdown = 0f;
-        }
+        if (type != BloodMoonType.None) manager._isRedMoon_k__BackingField = true;
     }
 }
 
-/// <summary>监听传送门死亡与敌怪管理器的拆门回调。</summary>
-[HarmonyPatch]
+/// <summary>在敌怪管理器接收拆门事件时登记反扑请求。</summary>
+[HarmonyPatch(typeof(EnemyManager), nameof(EnemyManager.PortalDestroyed), typeof(Portal))]
 internal static class PortalDestructionPatch
 {
-    private static IEnumerable<MethodBase> TargetMethods()
+    private static void Prefix()
     {
-        var death = AccessTools.Method(typeof(Portal), nameof(Portal.HandleOnDeath));
-        if (death is not null) yield return death;
-        var destroyed = AccessTools.Method(typeof(EnemyManager), nameof(EnemyManager.PortalDestroyed));
-        if (destroyed is not null) yield return destroyed;
-    }
-
-    private static void Postfix()
-    {
-        if (Core.RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
-        Core.RuntimeServices.BloodMoon?.NotifyPortalDestroyed();
+        if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
+        // 先登记请求，以便原生回调同步触发反扑时也能消费。
+        if (RuntimeServices.Config?.AlwaysRetaliateOnPortalDestroyed.Value == true)
+            RuntimeServices.BloodMoon?.NotifyPortalDestroyed();
     }
 }

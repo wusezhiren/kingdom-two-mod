@@ -38,6 +38,24 @@ public sealed class BloodMoonModel
     /// <summary>记录拆门反扑请求。</summary>
     public void NotifyPortalDestroyed() => _pendingRetaliation = true;
 
+    /// <summary>消费拆门请求，并按需更新当晚血月类型。</summary>
+    public void ConsumePendingRetaliation(bool markTonightRetaliation = true)
+    {
+        _pendingRetaliation = false;
+        if (markTonightRetaliation) TonightMoonType = BloodMoonType.Retaliation;
+    }
+
+    /// <summary>清理上一份战役的日期、周期和待处理反扑。</summary>
+    public void ResetRuntimeForNewCampaign()
+    {
+        _completedPeriodicBloodMoons = 0;
+        _pendingRetaliation = false;
+        _nextDay = 0;
+        _currentDay = 0;
+        _currentSeason = default;
+        TonightMoonType = BloodMoonType.None;
+    }
+
     /// <summary>每日清晨推进本次运行时的日序。</summary>
     public int AdvanceDay() => ++_currentDay;
 
@@ -46,7 +64,7 @@ public sealed class BloodMoonModel
     {
         var periodic = _nextDay > 0 && currentDay >= _nextDay;
         TonightMoonType = _pendingRetaliation && retaliate ? BloodMoonType.Retaliation : periodic ? BloodMoonType.Periodic : BloodMoonType.None;
-        if (retaliate) _pendingRetaliation = false;
+        if (retaliate) ConsumePendingRetaliation(false);
         _currentDay = Math.Max(_currentDay, currentDay);
         if (periodic)
         {

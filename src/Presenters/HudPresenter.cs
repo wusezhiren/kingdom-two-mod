@@ -25,12 +25,11 @@ public sealed class HudPresenter
         if (Input.GetKeyDown(_config.ToggleHudKey.Value)) _hudVisible = !_hudVisible;
         if (Input.GetKeyDown(_config.TogglePoiKey.Value)) _poiVisible = !_poiVisible;
         var canUseAbilityInput = _state.IsInGameplay && Time.timeScale > 0.001f && _telemetry.CanPlayerUseAbilities();
-        var canUseExperimentalSlots = _config.EnableExperimentalSlotTrigger.Value && canUseAbilityInput;
         if (_abilities.TryTrigger(AbilitySlotType.CharacterQ, Time.time, canUseAbilityInput && Input.GetKeyDown(_config.SlotQKey.Value)))
             _telemetry.InvalidateAbilitiesCache();
-        if (_abilities.TryTrigger(AbilitySlotType.SteedW, Time.time, canUseExperimentalSlots && Input.GetKeyDown(_config.SlotWKey.Value)))
+        if (_abilities.TryTrigger(AbilitySlotType.SteedW, Time.time, canUseAbilityInput && Input.GetKeyDown(_config.SlotWKey.Value)))
             _telemetry.InvalidateAbilitiesCache();
-        if (_abilities.TryTrigger(AbilitySlotType.ArtifactE, Time.time, canUseExperimentalSlots && Input.GetKeyDown(_config.SlotEKey.Value)))
+        if (_abilities.TryTrigger(AbilitySlotType.ArtifactE, Time.time, canUseAbilityInput && Input.GetKeyDown(_config.SlotEKey.Value)))
             _telemetry.InvalidateAbilitiesCache();
         var hudVisible = _hudVisible && _config.EnableHud.Value;
         _state = _telemetry.Capture(_poiVisible, hudVisible);

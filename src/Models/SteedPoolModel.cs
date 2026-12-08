@@ -15,6 +15,18 @@ public sealed class SteedPoolModel
         SteedType.Stag, SteedType.P1Griffin, SteedType.Lizard, SteedType.Unicorn, SteedType.Bear
     };
 
+    public static string ResolveAbilityDisplayName(string? nativeTypeName) => nativeTypeName switch
+    {
+        nameof(PushAttackSteedAbility) => "扇翅",
+        nameof(SpitSteedAbility) => "喷火",
+        nameof(ChargeAttackSteedAbility) => "冲锋",
+        nameof(ChargeFireSteedAbility) => "烈焰",
+        nameof(RunningAttackSteedAbility) => "撞击",
+        nameof(SpeedBoostSteedAbility) => "疾驰",
+        nameof(DropCoinsSteedAbility) => "产币",
+        _ => "坐骑"
+    };
+
     public static SteedType Canonicalize(SteedType type) => type switch
     {
         SteedType.P2Stag => SteedType.Stag,

@@ -26,6 +26,7 @@ public sealed class Plugin : BasePlugin
         var accessor = new InteropAccessor(Log);
         var campaign = new CampaignIslandModel();
         var bloodMoon = new BloodMoonModel();
+        var enemyWavePool = new EnemyWavePoolModel();
         var abilities = new AbilitySlotManager();
         var telemetry = new HudTelemetryModel(config, campaign, bloodMoon, abilities, accessor);
         var presenter = new HudPresenter(config, telemetry, abilities);
@@ -35,7 +36,7 @@ public sealed class Plugin : BasePlugin
         UnityEngine.Object.DontDestroyOnLoad(hostObject);
         hostObject.AddComponent<ModRuntimeHost>();
 
-        RuntimeServices.Initialize(Log, config, campaign, bloodMoon, new EnemyScalingModel(), abilities, accessor);
+        RuntimeServices.Initialize(Log, config, campaign, bloodMoon, enemyWavePool, new BerserkerModel(), new EnemyScalingModel(), abilities, accessor);
         _harmony = new Harmony(PluginInfo.PLUGIN_GUID);
         _harmony.PatchAll(typeof(Plugin).Assembly);
         Log.LogInfo("KingdomThreeIslands runtime initialized.");

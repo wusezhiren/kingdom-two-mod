@@ -13,6 +13,7 @@ internal static class CampaignPatches
 {
     private static Castle? _cachedCastle;
     private static int _cachedCastleSceneHandle = -1;
+    private static CampaignSaveData? _activeSave;
 
     internal static bool IsClassicBiomeActive()
     {
@@ -44,9 +45,13 @@ internal static class CampaignPatches
         var save = CampaignSaveData.current;
         if (!InteropAccessor.IsAlive(save))
         {
-            if (campaign.IsSynchronized || campaign.IsClassicCampaign)
+            if (_activeSave is not null || campaign.IsSynchronized || campaign.IsClassicCampaign)
             {
                 RuntimeServices.EnemyScaling?.ClearForIslandChange();
+                RuntimeServices.EnemyWavePool?.ResetForIslandChange();
+                RuntimeServices.Berserkers?.ResetForNewCampaign();
+                RuntimeServices.BloodMoon?.ResetRuntimeForNewCampaign();
+                _activeSave = null;
                 campaign.Synchronize(null, 0, fallbackBiomeIndex);
             }
             return;
@@ -79,10 +84,23 @@ internal static class CampaignPatches
             furthestIsland = Math.Clamp(furthestIsland, 0, CampaignIslandModel.MaxIslandCount - 1);
         }
 
-        if (campaign.CurrentIslandIndex != islandIndex || campaign.IsClassicCampaign != isClassic)
+        var campaignChanged = !InteropAccessor.SameNativeObject(_activeSave, save);
+        var classicChanged = campaign.IsClassicCampaign != isClassic;
+        if (campaignChanged || campaign.CurrentIslandIndex != islandIndex || classicChanged)
+        {
             RuntimeServices.EnemyScaling?.ClearForIslandChange();
+            RuntimeServices.EnemyWavePool?.ResetForIslandChange();
+            RuntimeServices.Berserkers?.ClearSceneRuntimeState();
+        }
+        if (campaignChanged) RuntimeServices.BloodMoon?.ResetRuntimeForNewCampaign();
+        _activeSave = save;
         var techAge = (TechAgeLevel)save.FurthestUnlockedTech;
         campaign.Synchronize(save, islandIndex, biomeIndex, techAge, furthestIsland, isClassic);
+        if (isClassic)
+            RuntimeServices.Berserkers?.SynchronizeCampaign(FormattableString.Invariant($"{biomeIndex}:{save.realStartDateTime}"),
+                islandIndex, save.reign);
+        else if (campaignChanged || classicChanged)
+            RuntimeServices.Berserkers?.ResetForNewCampaign();
     }
 
     /// <summary>在原生建筑调度及升级检查前同步主城规则。</summary>
@@ -200,7 +218,7 @@ internal static class ShopPlannerGatePatch
     {
         if (shopType is ShopType.Bow or ShopType.Hammer or ShopType.Scythe or ShopType.Forge) return false;
         if (shopType is ShopType.WorkshopLeft or ShopType.WorkshopRight or ShopType.PikeLeft or ShopType.PikeRight
-            or ShopType.Pike_OLDHANDLE or ShopType.NinjaLeft or ShopType.NinjaRight) return true;
+            or ShopType.Pike_OLDHANDLE or ShopType.NinjaLeft or ShopType.NinjaRight or ShopType.ShopArtisan) return true;
 
         if (!InteropAccessor.IsAlive(activeCastle)) return false;
         var optionalShopType = activeCastle!.optionalShopType;

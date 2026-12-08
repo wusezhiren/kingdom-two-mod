@@ -47,6 +47,7 @@ public sealed class ModConfig
         SlotQKey = file.Bind("Abilities", "SlotQKey", KeyCode.Q, "Character ability slot key.");
         SlotWKey = file.Bind("Abilities", "SlotWKey", KeyCode.W, "Steed ability slot key.");
         SlotEKey = file.Bind("Abilities", "SlotEKey", KeyCode.E, "Artifact ability slot key.");
-        EnableExperimentalSlotTrigger = file.Bind("Abilities", "EnableExperimentalSlotTrigger", false, "Enable W/E slot activation dispatch. The Q slot is enabled by default.");
+        EnableExperimentalSlotTrigger = file.Bind("Abilities", "EnableExperimentalSlotTrigger", true,
+            "Legacy setting retained for existing configurations. W and E are enabled during gameplay when ability input is available.");
     }
 }

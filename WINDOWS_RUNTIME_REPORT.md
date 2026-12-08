@@ -1,12 +1,12 @@
 # Windows 实机问题记录（2026 年 12 月 8 日）
 
-在 Windows Steam 版实测了 2 个问题和 1 条兼容告警。首启的加载阻断已在测试机修复。经典战役第 1 岛的 Miriam 开局技能仍需开发侧排查。
+在 Windows Steam 版实测了 2 个问题和 1 条兼容告警。三项均已定位并完成修复或打包，待使用本轮产物进行 Windows 实机复验。
 
 | 问题 | 影响 | 归属 | 状态 |
 | --- | --- | --- | --- |
-| Cpp2IL 生成互操作程序集时崩溃 | BepInEx 无法加载任何插件 | BepInEx / Cpp2IL 运行时兼容与发布打包 | 本机已验证修复，待提供可复用的 Windows 运行时补丁包 |
-| Miriam 开局缺少 Q 技能 | 经典战役第 1 岛无法释放预期的冰霜技能 | 优先由 Mod 开发侧排查技能初始化和绑定 | 复现，根因待查 |
-| `RulerAbility.Start` 查找失败 | 跳过一个可选的技能生命周期挂钩 | Mod 挂钩与当前互操作程序集的兼容性 | 有告警，未证实与 Q 缺失存在直接因果关系 |
+| Cpp2IL 生成互操作程序集时崩溃 | BepInEx 无法加载任何插件 | BepInEx / Cpp2IL 运行时兼容与发布打包 | 已打包成对补丁，待 Windows 干净环境复验 |
+| Miriam 开局缺少 Q 技能 | 经典战役第 1 岛无法释放预期的冰霜技能 | Mod 君主初始化与技能绑定 | 已修复骑手创建、玩家解析与绑定重试，待 Windows 复验 |
+| `RulerAbility.Start` 查找失败 | 跳过一个可选的技能生命周期挂钩 | Mod 挂钩与互操作程序集兼容性 | 已修正目标方法，待 Windows 日志复验 |
 
 ## 实测环境
 
@@ -21,7 +21,7 @@
 
 测试机将 [开发说明中记录的空值修复](DEVELOPMENT.md) 应用到现有 build 793 的 `Cpp2IL.Core.dll` 和 `LibCpp2IL.dll` 并成对替换。重启后成功生成 139 个互操作 DLL，出现 `KingdomThreeIslands runtime initialized.` 和 `Chainloader startup complete`。补丁前后的结果支持 Cpp2IL 为这次首启失败的直接原因，未发现游戏或插件 DLL 被杀毒软件移除的证据。
 
-发布侧验收可在尚未生成 `interop` 的 Windows 测试安装上进行。配套提供与 build 793 匹配的两个预编译 DLL 及替换说明，确认只使用预编译产物也能依次完成互操作生成和插件初始化。
+**修复与复验。** 已打包与 BepInEx `6.0.0-be.793+dbc82f0` 匹配的两个预编译 DLL。待在尚未生成 `interop` 的 Windows 安装中成对覆盖，确认互操作程序集生成成功且插件正常加载。[预编译补丁与替换说明](dist/bepinex-core-patch/README.md)
 
 ## 2. Miriam 开局缺少 Q 技能
 
@@ -38,14 +38,16 @@
 
 `abilities=3` 是 HUD 记录的槽位条目数。`BindPlayerOneAbility` 在玩家子层级找不到同名能力、现有绑定也不匹配时，会用上面的告警并清除 Q 槽。由这条日志还无法判断实际场景中组件是否从未创建。当前生成的 `Assembly-CSharp.dll` 中可找到 `Assets.Scripts.Rulers.MiriamRulerAbility` 类型。
 
-开发端排查入口：
+开发侧定位了三个叠加问题。
 
-1. [`HudTelemetryModel`](src/Models/HudTelemetryModel.cs) 在场景内首次尝试初始化前将 `_ensuredSceneRuler` 设为 `true`。本次首次进档日志当时为 `directorPlaying=False`。核对模型和技能组件是否在这一帧之后才出现，以及后续 `OnEnable`、`Start` 或模型重建能否补绑。
-2. [`RulerPatches`](src/Patches/RulerPatches.cs) 的 `EnsurePlayerOneRulerReady` 解锁 Miriam，并在需要切换模型时调用 `SetupPlayerModel`。核对这个路径是否实际实例化了当前经典战役的一号玩家能力组件。若组件存在，记录原生类型名、所属玩家和挂载位置，核对 `BindPlayerOneAbility` 的筛选和匹配条件。
-3. [`AbilityPatches`](src/Patches/AbilityPatches.cs) 的 `BindRuler` 在注册 Q 槽前会确认能力所属玩家。检查生命周期回调触发时，玩家引用是否已就绪，以及绑定是否随后被清除。按键入口在 [`HudPresenter`](src/Presenters/HudPresenter.cs)。
+1. 经典生态的原版坐骑初始化未创建三位 Dead Lands 君主的骑手，皮肤查找也会回退为普通君主。修复在当前坐骑上补齐 Miriam、Gebel、Zangetsu 的原生骑手，并在经典生态保留对应皮肤。 [RulerPatches.cs](src/Patches/RulerPatches.cs)
+2. 原生技能挂在坐骑的骑手节点上。修复沿玩家当前骑手、坐骑骑手和玩家层级查找角色能力，通过坐骑回填所属玩家，并在重绑 Q 后同步独立的神器 E 槽。 [AbilityPatches.cs](src/Patches/AbilityPatches.cs)
+3. 进档首帧尝试绑定前就将初始化标为完成。修复仅在确认 Q 槽已绑定后标记完成，未就绪时每 0.5 秒允许重试，换马时重新检查。 [HudTelemetryModel.cs](src/Models/HudTelemetryModel.cs)
 
-**验收。** 经典战役第 1 岛分别新开档和读档。Miriam 无需额外解锁，进入可操作状态后按 `Q` 能释放冰霜，HUD 显示并更新冷却。记录组件创建、Q 槽绑定和首次成功触发，确认新开档与读档都能走通。
+**修复与复验。** 代码已修复，待在 Windows 验证经典第 1 岛新开档和读档时 Miriam 的初始外观、`Q` 冰霜和 HUD 冷却。复验第 2、3 岛解救与商店切换、换马后的 Q 槽和已装备神器的 E 槽，并检查 DLC 原版君主与地图行为。日志应无 `No native character ability was created for player one.`。
 
 ## 3. `RulerAbility.Start` 兼容告警
 
-当前生成的 `Assembly-CSharp.dll` 显示，基类 `RulerAbility` 声明了 `Awake`、`OnEnable`、`OnDisable`，未声明 `Start`。`MiriamRulerAbility` 子类声明了 `Start` 和 `OnEnable`。目前安装挂钩时仍查找基类 `Start`，因此 HarmonyX 和插件各输出一条告警，随后继续初始化。开发侧应在技能复验时确认实际生效的挂钩，以及是否可以移除当前无效的基类查找。
+基线安装挂钩时查询了基类 `RulerAbility` 上缺失的 `Start`，HarmonyX 和插件各输出一条告警，随后继续初始化。互操作程序集显示，基类声明了 `Awake`、`OnEnable` 和 `OnDisable`，Miriam、Zangetsu 和 Alfred 的子类各声明了 `Start`。
+
+**修复与复验。** 已移除基类 `Start` 查找，挂接基类的三个实际生命周期方法，并为声明了 `Start` 的子类保留可选挂钩。待在 Windows 复验启动日志，确认 Harmony 查找失败告警为 0 条，并复测 Dead Lands 的 Alfred 技能。 [AbilityPatches.cs](src/Patches/AbilityPatches.cs)

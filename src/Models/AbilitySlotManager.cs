@@ -81,11 +81,15 @@ public sealed class GameAbilitySlotHandler : IAbilitySlotHandler
     public string AbilityName { get; }
     public float Cooldown { get; }
     public float NextActivationTime { get; }
+    private bool IsEquipped => InteropAccessor.IsAlive(Owner) &&
+        (Owner is not Rulers.ItemBasedRulerAbility itemAbility ||
+            (InteropAccessor.IsAlive(itemAbility.CurrentItem) && itemAbility.CurrentItemType != ItemOfPower.ItemType.None));
+
     public AbilitySlotSnapshot CaptureSnapshot(float currentTime)
     {
-        var cooldown = ReadCooldown();
-        var remaining = Math.Max(0f, ReadNextActivationTime() - currentTime);
-        var isEquipped = InteropAccessor.IsAlive(Owner);
+        var isEquipped = IsEquipped;
+        var cooldown = isEquipped ? ReadCooldown() : 0f;
+        var remaining = isEquipped ? ReadCooldownRemaining(currentTime) : 0f;
         return new AbilitySlotSnapshot
         {
             Slot = SlotType,
@@ -99,12 +103,12 @@ public sealed class GameAbilitySlotHandler : IAbilitySlotHandler
         };
     }
 
-    public bool CanTrigger(float currentTime) => InteropAccessor.IsAlive(Owner) &&
-        (Probe(_canCancel) || currentTime >= ReadNextActivationTime() && Probe(_canActivate));
+    public bool CanTrigger(float currentTime) => IsEquipped &&
+        (Probe(_canCancel) || (ReadCooldownRemaining(currentTime) <= 0.001f && Probe(_canActivate)));
 
     public bool TryTrigger()
     {
-        if (!InteropAccessor.IsAlive(Owner)) return false;
+        if (!IsEquipped) return false;
         try
         {
             if (_canCancel?.Invoke() == true && _cancel is not null) _cancel();
@@ -130,7 +134,15 @@ public sealed class GameAbilitySlotHandler : IAbilitySlotHandler
 
     private float ReadCooldown()
     {
-        if (!InteropAccessor.IsAlive(Owner)) return Cooldown;
+        if (Owner is Rulers.ItemBasedRulerAbility itemAbility &&
+            itemAbility.CurrentItem is { } item && InteropAccessor.IsAlive(item))
+        {
+            var cooldown = item.ItemCooldown;
+            if (cooldown > 0f) return cooldown;
+            cooldown = item._itemCooldown;
+            if (cooldown > 0f) return cooldown;
+        }
+
         return Owner switch
         {
             RulerAbility ruler => ruler.cooldown,
@@ -139,14 +151,31 @@ public sealed class GameAbilitySlotHandler : IAbilitySlotHandler
         };
     }
 
-    private float ReadNextActivationTime()
+    private float ReadCooldownRemaining(float currentTime)
     {
-        if (!InteropAccessor.IsAlive(Owner)) return NextActivationTime;
-        return Owner switch
+        if (Owner is Rulers.ItemBasedRulerAbility itemAbility &&
+            itemAbility.CurrentItem is { } item && InteropAccessor.IsAlive(item))
+        {
+            try
+            {
+                var remaining = item.CooldownRemaining();
+                if (remaining >= 0f) return remaining;
+            }
+            catch (Exception exception)
+            {
+                _interop.WarnOnce("ItemOfPower.CooldownRemaining", exception.Message);
+            }
+
+            var itemActivationTime = _interop.Read(item, nameof(ItemOfPower._nextActivationTime), float.NaN);
+            if (!float.IsNaN(itemActivationTime)) return Math.Max(0f, itemActivationTime - currentTime);
+        }
+
+        var nextActivationTime = Owner switch
         {
             RulerAbility ruler => ruler.nextActivationTime,
             SteedAbility steed => steed._nextActivationTime,
             _ => _interop.Read(Owner, SlotType == AbilitySlotType.SteedW ? "_nextActivationTime" : "nextActivationTime", NextActivationTime)
         };
+        return Math.Max(0f, nextActivationTime - currentTime);
     }
 }
