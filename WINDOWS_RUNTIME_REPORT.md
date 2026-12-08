@@ -168,3 +168,28 @@ Windows 实机复验待执行。
 - 分别加载此前缺块的经典第 1、2 岛旧档。检查 `phase=Backfill`、建筑交互和与城墙、传送门等设施的间距，保存后重读确认无重复。覆盖神器、君主已解锁和第 3 岛火贤者补位条件。检查旧的五条缺块告警及构造、加卸载异常。
 - 覆盖进岛、换马、付费切君主和 P2 加入、离开、重加。检查 P1 Q/W/E 和 P2 原生输入及技能特效，并核对可能出现的 `Player.RebindClassicRuler.<step>` 诊断。
 - 在经典战役及 Dead Lands 或 Norse Lands 分屏中分别增减 P1、P2 金币和宝石，让 P2 骑乘、疾跑并施放两个技能。核对个人余额、耐力、激活和冷却显示。测试 F6 同步显隐、F7 独立控制 POI、缩小窗口和退出分屏，并核对 `HUD splitscreen P2 first draw`。复验 DLC 原版玩法与钱包。
+
+## 经典方块注入复验（2026-12-09）
+
+`2445a97` 后已有明显进展，但两个“切换商店”方块注入失败。
+
+### 进展
+
+- `UnlockNewRulerStatue`、`HeimdalItem`、`HermitHouseFire` 均显示 `AlreadyPresentOrUnlocked`，说明经典生态已能找到这些内容。
+- 分屏 P2 已开始绘制统计：`HUD splitscreen P2 first draw: screen=2560x1440 originY=730 scale=1`。
+
+### 剩余问题
+
+`ClassicBlockInjector` 注入 `ChangeItemOfPowerShop` 和 `ChangeRulerShop` 时，游戏原生 `LevelBlock.ComputeDimensions()` 抛出 `ArgumentOutOfRangeException`：
+
+```text
+[Warning:KingdomThreeIslands] [ClassicBlockInjector] phase=Backfill island=2 kind=ChangeItemOfPowerShop failed reason=Il2CppException System.ArgumentOutOfRangeException: Index was out of range. Must be non-negative and less than the size of the collection. Parameter name: index
+  at System.Collections.Generic.List`1[T].get_Item (System.Int32 index)
+  at LevelBlock.ComputeDimensions () in D:/AP_Rep/kingdom-two-crowns/kingdom/Assets/Scripts/LevelBlock.cs:474
+```
+
+`ChangeRulerShop` 同样在 `LevelBlock.ComputeDimensions()` 报同一错误。
+
+### 判断
+
+这两个切换商店（换神器、换君主）仍未在经典第 2 岛成功生成。错误发生在游戏侧 `LevelBlock.ComputeDimensions()`，通常是注入的方块模板内某个列表为空或尺寸数据不完整，导致按索引读取越界。建议开发端核对 `ClassicBlockInjector` 为 `ChangeItemOfPowerShop` 和 `ChangeRulerShop` 构造的 `LevelBlock` 数据是否与游戏期望的维度/占位列表一致。[ClassicBlockInjector.cs](src/Patches/ClassicBlockInjector.cs)
