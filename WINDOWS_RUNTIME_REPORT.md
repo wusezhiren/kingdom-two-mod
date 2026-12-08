@@ -230,3 +230,23 @@ POI 采集 `CapturePointsOfInterest` 只基于一号玩家 `activePlayer`，结�
 - 在 `PlayerTwoHudViewData` 增加 P2 的 `IReadOnlyList<PoiMarkerViewData>`。
 - 为 P2 单独采集相对 P2 的传送门、难民营、商人、坐骑、宝箱等方位和距离。
 - 在 `DrawPlayerTwo` 中绘制 `◄/► 距离` 标记。
+
+## 第 2 岛狮鹫等特色坐骑缺失（2026-12-09）
+
+玩家反馈狮鹫坐骑缺失。按当前设计，经典 1 岛只保留基础战马，经典 2 岛才投放 4 种特色坐骑（优先级含 `P1Griffin`）。[DEVELOPMENT.md](DEVELOPMENT.md)
+
+### 现状
+
+本轮 `2445a97` 的 `LogOutput.log` 没有任何 `Island 2 featured steeds` 日志，但玩家已进入 `island=1`（即经典第 2 岛），且 `ClassicBlockInjector` 的 Backfill 正在运行。这说明当前是**加载旧存档**，而不是重新生成地图。
+
+### 判断
+
+`SteedPoolLayoutPatch` 只挂接 `LevelLayout.Generate(LevelConfig)`，地图生成时才会调整坐骑地块。[SteedPoolPatches.cs](src/Patches/SteedPoolPatches.cs)
+
+而 `ClassicBlockInjector` 有“已生成存档的 Backfill”机制，但只覆盖神器、君主雕像、狂战士隐士屋，不覆盖特色坐骑。因此加载一个在地图生成时还没修好坐骑的旧存档，狮鹫等特色坐骑不会补回来。
+
+### 建议
+
+- 为坐骑池增加类似 `ClassicBlockInjector` 的读档 Backfill，或在 `SteedSpawn.SpawnSteed` 兜底时针对第 2 岛补入 `P1Griffin` 等特色坐骑。
+- 先新开一局经典战役并直达第 2 岛验证：新生成地图是否出现狮鹫；若能出现，则基本确认是旧存档未回填。
+- 若新开档也缺失，则继续查 `ConcentrateIsland2` 的候选与 `AddBlock` 放置。
