@@ -203,7 +203,7 @@ internal static class BerserkerPatches
             !campaign.CanUnlockStoneTierShops((int)castle!.level) || GetPotionShop() is null ||
             !InteropAccessor.IsAlive(planner!._placedShops) || !InteropAccessor.IsAlive(planner._queuedShopPlacements) ||
             planner.IsPlacedOrQueued(PotionShop)) return;
-        planner.QueueNewShopForPlacement(PotionShop, default);
+        planner.QueueNewShopForPlacement(PotionShop, new Il2CppSystem.Nullable<Side>());
     }
 
     [HarmonyPatch(typeof(ShopPlanner))]

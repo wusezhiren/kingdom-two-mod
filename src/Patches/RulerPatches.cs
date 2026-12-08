@@ -17,32 +17,69 @@ internal static class RulerPatches
     internal static bool IsApplyingRuler { get; private set; }
 
     private static GameObject? _templateContainer;
+    private static RulerAbility? _playerTwoAbility;
+    private static int _playerTwoAbilityCoopRevision;
 
-    internal static bool EnsurePlayerOneRulerReady(Player? player) => ApplyPlayerOneRuler(player, selectDefault: true);
+    internal static bool EnsurePlayerOneRulerReady(Player? player) =>
+        AbilityPatches.IsPlayerOne(player) && ApplyClassicRuler(player!, selectDefault: true, playerTwo: false);
+
+    internal static void EnsurePlayerTwoRulerReady(Player? p2)
+    {
+        if (!CampaignPatches.IsClassicBiomeActive() || !AbilityPatches.IsPlayerTwo(p2)) return;
+        var rider = p2!._activeRider;
+        var steed = p2.steed;
+        if (_playerTwoAbilityCoopRevision == AbilityPatches.CoopRevision &&
+            InteropAccessor.IsAlive(_playerTwoAbility) && _playerTwoAbility!.isActiveAndEnabled &&
+            InteropAccessor.SameNativeObject(_playerTwoAbility.player, p2) && InteropAccessor.IsAlive(rider) &&
+            rider.riderModel == p2.model && InteropAccessor.IsAlive(steed) &&
+            InteropAccessor.SameNativeObject(steed.Rider, p2) && InteropAccessor.SameNativeObject(steed.activeRider, rider) &&
+            _playerTwoAbility.transform.IsChildOf(rider.transform))
+        {
+            AbilityPatches.RecoverStuckRulerCooldown(_playerTwoAbility);
+            return;
+        }
+        RebindPlayerTwoRuler(p2);
+    }
 
     private static void RebindPlayerOneRuler(Player? player)
     {
-        if (AbilityPatches.IsCoopTransitioning || !RuntimeServices.IsInGameplay ||
+        if (!AbilityPatches.IsPlayerOne(player) || !RuntimeServices.IsInGameplay ||
             RuntimeServices.GameplaySceneHandle != SceneManager.GetActiveScene().handle) return;
 
-        ApplyPlayerOneRuler(player, selectDefault: false);
+        ApplyClassicRuler(player!, selectDefault: false, playerTwo: false);
     }
 
-    private static bool ApplyPlayerOneRuler(Player? player, bool selectDefault)
+    internal static void RebindPlayerTwoRuler(Player? p2)
+    {
+        if (IsApplyingRuler || !RuntimeServices.IsInGameplay ||
+            RuntimeServices.GameplaySceneHandle != SceneManager.GetActiveScene().handle ||
+            !CampaignPatches.IsClassicBiomeActive() || !AbilityPatches.IsPlayerTwo(p2)) return;
+        _playerTwoAbility = null;
+        ApplyClassicRuler(p2!, selectDefault: true, playerTwo: true);
+    }
+
+    private static void RebindLocalRuler(Player? player)
+    {
+        if (AbilityPatches.IsCoopTransitioning || !CampaignPatches.IsClassicBiomeActive()) return;
+        if (AbilityPatches.IsPlayerTwo(player)) RebindPlayerTwoRuler(player);
+        else RebindPlayerOneRuler(player);
+    }
+
+    private static bool ApplyClassicRuler(Player player, bool selectDefault, bool playerTwo)
     {
         if (AbilityPatches.IsCoopTransitioning || IsApplyingRuler) return false;
         IsApplyingRuler = true;
         try
         {
-            if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign ||
-                !AbilityPatches.IsPlayerOne(player)) return false;
+            if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign)
+                return false;
 
-            var steed = player!.steed;
+            var steed = player.steed;
             if (!InteropAccessor.IsAlive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player)) return false;
             EnsureClassicSteedRiders(steed);
 
             var save = CampaignSaveData.current;
-            if (selectDefault && InteropAccessor.IsAlive(save))
+            if (selectDefault && !playerTwo && InteropAccessor.IsAlive(save))
             {
                 try
                 {
@@ -61,7 +98,7 @@ internal static class RulerPatches
                 if (!InteropAccessor.IsAlive(pairs) || !pairs.TryGetValue(MonarchType.Miriam, out var defaultRider) ||
                     !InteropAccessor.IsAlive(defaultRider)) return false;
 
-                if (InteropAccessor.IsAlive(save)) save!.SetPlayerAppearance(MonarchType.Miriam, 0);
+                if (InteropAccessor.IsAlive(save)) save!.SetPlayerAppearance(MonarchType.Miriam, playerTwo ? 1 : 0);
                 player.model = MonarchType.Miriam;
                 player.SetupPlayerModel();
             }
@@ -69,6 +106,10 @@ internal static class RulerPatches
             if (!RulerRosterModel.Contains(player.model)) return false;
             var activeRider = player._activeRider;
             var repairRefs = !InteropAccessor.IsAlive(activeRider) || activeRider.riderModel != player.model;
+            var pairsForModel = steed._riderObjectPairs;
+            if (InteropAccessor.IsAlive(pairsForModel) && pairsForModel.TryGetValue(player.model, out var visual) &&
+                InteropAccessor.IsAlive(visual))
+                PrepareRiderAbilities(visual.GetComponent<Rider>(), player, steed);
             EnsureActiveRiderVisual(steed, player.model);
             var steedRider = steed.activeRider;
             if (!InteropAccessor.IsAlive(steedRider) || steedRider.riderModel != player.model) return false;
@@ -78,8 +119,19 @@ internal static class RulerPatches
                 player.ResetAnimRefs();
             }
 
-            campaign.Rulers.TrySyncFromMonarchType(player.model);
-            var bound = BindPlayerOneAbility(player, player.model);
+            if (!playerTwo) campaign.Rulers.TrySyncFromMonarchType(player.model);
+            var ability = PrepareActiveAbility(player, steed, player.model);
+            if (ability is null) return false;
+            if (playerTwo)
+            {
+                _playerTwoAbility = ability;
+                _playerTwoAbilityCoopRevision = AbilityPatches.CoopRevision;
+                return true;
+            }
+
+            AbilityPatches.BindRuler(ability);
+            var bound = RuntimeServices.Abilities?.GetHandler(AbilitySlotType.CharacterQ) is GameAbilitySlotHandler handler &&
+                InteropAccessor.SameNativeObject(handler.Owner, ability);
             if (bound) ArtifactPatches.EnsurePlayerOneArtifactReady(player);
             return bound;
         }
@@ -177,13 +229,8 @@ internal static class RulerPatches
         }
     }
 
-    private static bool BindPlayerOneAbility(Player player, MonarchType model)
+    private static RulerAbility? PrepareActiveAbility(Player player, Steed steed, MonarchType model)
     {
-        var slots = RuntimeServices.Abilities;
-        var steed = player.steed;
-        if (slots is null || !InteropAccessor.IsAlive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player) ||
-            !RulerRosterModel.Contains(model)) return false;
-
         var nativeName = model + "RulerAbility";
         RulerAbility? inactiveMatch = null;
         var ability = FindOnRider(player._activeRider) ?? FindOnRider(steed!.activeRider);
@@ -198,12 +245,12 @@ internal static class RulerPatches
         }
         ability ??= FindActiveAbility(steed.GetComponentsInChildren<RulerAbility>(true)) ??
             FindActiveAbility(player.GetComponentsInChildren<RulerAbility>(true)) ?? inactiveMatch;
-        if (!InteropAccessor.IsAlive(ability)) return false;
+        if (!InteropAccessor.IsAlive(ability)) return null;
 
         ability!.player = player;
         if (ability.TryCast<GebelRulerAbility>() is { } gebel) gebel.steed = steed;
         if (!ability.isActiveAndEnabled) TrySetRiderVisual(steed, model);
-        if (!ability.isActiveAndEnabled) return false;
+        if (!ability.isActiveAndEnabled) return null;
 
         var activeRider = player._activeRider;
         if (InteropAccessor.IsAlive(activeRider))
@@ -217,9 +264,8 @@ internal static class RulerPatches
 
         // 使用原版流程从游戏玩家解析对应的 Rewired 输入玩家。
         ability.UpdateControllerInput();
-        AbilityPatches.BindRuler(ability);
-        return slots.GetHandler(AbilitySlotType.CharacterQ) is GameAbilitySlotHandler handler &&
-            InteropAccessor.SameNativeObject(handler.Owner, ability);
+        AbilityPatches.RecoverStuckRulerCooldown(ability);
+        return ability;
 
         RulerAbility? FindOnRider(Rider? rider) => InteropAccessor.IsAlive(rider)
             ? FindActiveAbility(rider!.GetComponentsInChildren<RulerAbility>(true)) : null;
@@ -255,7 +301,7 @@ internal static class RulerPatches
             if (AbilityPatches.IsCoopTransitioning) return;
             try
             {
-                if (CampaignPatches.IsClassicBiomeActive() && AbilityPatches.IsPlayerOne(__instance.Rider))
+                if (CampaignPatches.IsClassicBiomeActive() && AbilityPatches.IsManagedLocalPlayer(__instance.Rider))
                     EnsureClassicSteedRiders(__instance);
             }
             catch (Exception exception)
@@ -275,7 +321,7 @@ internal static class RulerPatches
             try
             {
                 if (!CampaignPatches.IsClassicBiomeActive() || !RulerRosterModel.Contains(__0) ||
-                    !AbilityPatches.IsPlayerOne(__instance.Rider)) return;
+                    !AbilityPatches.IsManagedLocalPlayer(__instance.Rider)) return;
                 var pairs = __instance._riderObjectPairs;
                 if (InteropAccessor.IsAlive(pairs) && pairs.TryGetValue(__0, out var visual) && InteropAccessor.IsAlive(visual))
                     PrepareRiderAbilities(visual.GetComponent<Rider>(), __instance.Rider, __instance);
@@ -287,7 +333,7 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>一号玩家换马后同步经典君主外观和技能。</summary>
+    /// <summary>本地玩家换马后同步经典君主外观和技能。</summary>
     [HarmonyPatch(typeof(Steed), nameof(Steed.SetMode), typeof(SteedMode), typeof(Player))]
     private static class SteedSetModePatch
     {
@@ -296,7 +342,7 @@ internal static class RulerPatches
             if (AbilityPatches.IsCoopTransitioning || IsApplyingRuler) return;
             try
             {
-                if (!CampaignPatches.IsClassicBiomeActive() || !AbilityPatches.IsPlayerOne(__1)) return;
+                if (!CampaignPatches.IsClassicBiomeActive() || !AbilityPatches.IsManagedLocalPlayer(__1)) return;
                 EnsureClassicSteedRiders(__instance);
                 var pairs = __instance._riderObjectPairs;
                 if (RulerRosterModel.Contains(__1.model) && InteropAccessor.IsAlive(pairs) &&
@@ -315,9 +361,9 @@ internal static class RulerPatches
             try
             {
                 if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance) ||
-                    !AbilityPatches.IsPlayerOne(__1) || !InteropAccessor.SameNativeObject(__instance.Rider, __1)) return;
+                    !AbilityPatches.IsManagedLocalPlayer(__1) || !InteropAccessor.SameNativeObject(__instance.Rider, __1)) return;
                 if (InteropAccessor.SameNativeObject(__1.steed, __instance) && RuntimeServices.IsInGameplay)
-                    RebindPlayerOneRuler(__1);
+                    RebindLocalRuler(__1);
                 else
                     EnsureClassicSteedRiders(__instance);
             }
@@ -350,7 +396,7 @@ internal static class RulerPatches
             if (AbilityPatches.IsCoopTransitioning) return;
             try
             {
-                RebindPlayerOneRuler(__instance);
+                RebindLocalRuler(__instance);
             }
             catch (Exception exception)
             {
@@ -359,17 +405,18 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>在神龛交易后同步一号玩家的君主。</summary>
+    /// <summary>在神龛交易后同步付费玩家的君主。</summary>
     [HarmonyPatch]
     private static class ChangeRulerShopPayPatch
     {
         private static bool Prepare() => TargetMethod() is not null;
         private static MethodBase? TargetMethod() => FindOptionalTarget(typeof(ChangeRulerShop), "Pay");
-        private static void Postfix()
-        {
-            if (RuntimeServices.Campaign is { IsClassicCampaign: true }) RebindPlayerOneRuler(AbilityPatches.FindPlayerOne());
-        }
+        private static void Prefix(ChangeRulerShop __instance, out Player? __state) => __state = CapturePayingPlayer(__instance);
+        private static void Postfix(Player? __state) => RebindLocalRuler(__state);
     }
+
+    private static Player? CapturePayingPlayer(Payable payable) =>
+        !AbilityPatches.IsCoopTransitioning && CampaignPatches.IsClassicBiomeActive() ? payable.interactingPlayer : null;
 
     /// <summary>保留三位君主在经典战役中的存档外观。</summary>
     [HarmonyPatch]
@@ -583,14 +630,12 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>原版解救雕像付费后重新绑定一号玩家的原生能力。</summary>
+    /// <summary>原版解救雕像付费后重新绑定付费玩家的原生能力。</summary>
     [HarmonyPatch(typeof(UnlockNewRulerStatue), nameof(UnlockNewRulerStatue.Pay))]
     private static class UnlockNewRulerStatuePayPatch
     {
-        private static void Postfix()
-        {
-            if (RuntimeServices.Campaign is { IsClassicCampaign: true }) RebindPlayerOneRuler(AbilityPatches.FindPlayerOne());
-        }
+        private static void Prefix(UnlockNewRulerStatue __instance, out Player? __state) => __state = CapturePayingPlayer(__instance);
+        private static void Postfix(Player? __state) => RebindLocalRuler(__state);
     }
 
     /// <summary>经典战役金币切换商店仅保留三位可购买君主。</summary>

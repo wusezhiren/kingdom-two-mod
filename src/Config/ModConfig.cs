@@ -11,6 +11,7 @@ public sealed class ModConfig
     public ConfigEntry<bool> EnableHud { get; }
     public ConfigEntry<KeyCode> ToggleHudKey { get; }
     public ConfigEntry<KeyCode> TogglePoiKey { get; }
+    public ConfigEntry<KeyCode> InfiniteResourcesKey { get; }
     public ConfigEntry<float> TelemetryRefreshInterval { get; }
     public ConfigEntry<float> HudScale { get; }
     public ConfigEntry<int> Island1BloodMoonMinDays { get; }
@@ -34,6 +35,7 @@ public sealed class ModConfig
         EnableHud = file.Bind("HUD", "EnableHud", true, "Show the telemetry HUD.");
         ToggleHudKey = file.Bind("HUD", "ToggleHudKey", KeyCode.F6, "Toggle the HUD.");
         TogglePoiKey = file.Bind("HUD", "TogglePoiKey", KeyCode.F7, "Toggle point-of-interest markers.");
+        InfiniteResourcesKey = file.Bind("Debug", "InfiniteResourcesKey", KeyCode.F10, "Toggle infinite coins and gems in the classic campaign.");
         TelemetryRefreshInterval = file.Bind("HUD", "TelemetryRefreshInterval", 0.5f, "Low-frequency telemetry refresh interval.");
         HudScale = file.Bind("HUD", "HudScale", 1.0f, "HUD scale multiplier.");
         Island1BloodMoonMinDays = file.Bind("BloodMoon", "Island1MinDays", 8, "Minimum periodic blood moon interval on island one.");

@@ -11,6 +11,7 @@ namespace KingdomThreeIslands.Patches;
 [HarmonyPatch]
 internal static class AbilityPatches
 {
+    private static readonly HashSet<string> LoggedCooldownRecoveries = new();
     private static Player? _cachedPlayerOne;
     private static Player? _cachedPlayerTwo;
     private static int _playerSceneHandle = -1;
@@ -63,7 +64,7 @@ internal static class AbilityPatches
                     _cachedPlayerOne = __instance;
                     if (InteropAccessor.SameNativeObject(_cachedPlayerTwo, __instance)) _cachedPlayerTwo = null;
                 }
-                else
+                else if (__0 == 1)
                 {
                     _cachedPlayerTwo = __instance;
                     if (InteropAccessor.SameNativeObject(_cachedPlayerOne, __instance)) _cachedPlayerOne = null;
@@ -85,6 +86,10 @@ internal static class AbilityPatches
         if (awake is not null) yield return awake;
         if (enable is not null) yield return enable;
         if (disable is not null) yield return disable;
+        var miriamEnable = RulerPatches.FindOptionalTarget(typeof(MiriamRulerAbility), "OnEnable");
+        var gebelEnable = RulerPatches.FindOptionalTarget(typeof(GebelRulerAbility), "OnEnable");
+        if (miriamEnable is not null) yield return miriamEnable;
+        if (gebelEnable is not null) yield return gebelEnable;
         var miriamStart = RulerPatches.FindOptionalTarget(typeof(MiriamRulerAbility), "Start");
         var zangetsuStart = RulerPatches.FindOptionalTarget(typeof(ZangetsuRulerAbility), "Start");
         var alfredStart = RulerPatches.FindOptionalTarget(typeof(AlfredRulerAbility), "Start");
@@ -128,11 +133,17 @@ internal static class AbilityPatches
         {
             if (method.Name == "OnDisable")
             {
+                if (ResolveRulerPlayer(ruler) is { } owner && InteropAccessor.IsAlive(owner) && owner.playerId == 1) return;
                 RuntimeServices.Abilities?.Unregister(AbilitySlotType.CharacterQ, ruler);
                 RuntimeServices.Abilities?.Unregister(AbilitySlotType.ArtifactE, ruler);
                 return;
             }
-            BindRuler(ruler);
+            var player = ResolveRulerPlayer(ruler);
+            var isPlayerOne = IsPlayerOne(player);
+            if (method.Name == "OnEnable" && (isPlayerOne || IsPlayerTwo(player)))
+                RecoverStuckRulerCooldown(ruler, onEnable: true);
+            if (isPlayerOne && (method.Name != "OnEnable" || method.DeclaringType == typeof(RulerAbility)))
+                BindRuler(ruler);
         }
         else if (__instance.TryCast<SteedAbility>() is { } steed)
         {
@@ -187,9 +198,53 @@ internal static class AbilityPatches
             canCancel: () => CanUseRuler(ability) && ability.CanCancel(), cancel: ability.CancelRulerAbility));
     }
 
-    private static bool CanUseRuler(RulerAbility ability) =>
-        !IsCoopTransitioning && InteropAccessor.IsAlive(ability) && ability.isActiveAndEnabled &&
-        IsPlayerOne(ResolveRulerPlayer(ability));
+    private static bool CanUseRuler(RulerAbility ability)
+    {
+        if (IsCoopTransitioning || !InteropAccessor.IsAlive(ability) || !ability.isActiveAndEnabled ||
+            !IsPlayerOne(ResolveRulerPlayer(ability))) return false;
+        RecoverStuckRulerCooldown(ability);
+        return true;
+    }
+
+    internal static void RecoverStuckRulerCooldown(RulerAbility ability, bool onEnable = false)
+    {
+        if (IsCoopTransitioning || !InteropAccessor.IsAlive(ability) || !ability.isActiveAndEnabled ||
+            ability.isCooldownAnimationOver || !CampaignPatches.IsClassicBiomeActive() ||
+            !(Time.time >= ability.nextActivationTime + (onEnable ? 0f : 1.5f)) ||
+            ability.TryCast<Rulers.ItemBasedRulerAbility>() is not null || ability.CanCancel()) return;
+
+        try
+        {
+            var routine = ability.abilityCooldownRoutine;
+            if (InteropAccessor.IsAlive(routine)) ability.StopCoroutine(routine);
+            ability.StopAbilityOnCooldownIndicator();
+        }
+        catch (Exception exception)
+        {
+            RuntimeServices.Interop?.WarnOnce("RulerAbility.StopCooldownIndicator",
+                $"Could not stop the ruler cooldown indicator ({exception.GetType().Name}).");
+        }
+        finally
+        {
+            ability.isCooldownAnimationOver = true;
+            ability.abilityCooldownRoutine = null;
+        }
+        if (ability.TryCast<MiriamRulerAbility>() is { } miriam)
+        {
+            RestoreAnimator(miriam.animator, miriam.altAnimator, miriam.originalAnimation);
+            RestoreAnimator(miriam.torchAnimator, miriam.altTorchAnimator, miriam.originalTorchAnimation);
+        }
+        var name = InteropAccessor.GetNativeTypeName(ability);
+        if (LoggedCooldownRecoveries.Add(name))
+            RuntimeServices.Log?.LogInfo($"Ruler cooldown recovered: ability={name}");
+
+        static void RestoreAnimator(Animator? animator, RuntimeAnimatorController? alternate, RuntimeAnimatorController? original)
+        {
+            if (InteropAccessor.IsAlive(animator) && InteropAccessor.IsAlive(alternate) && InteropAccessor.IsAlive(original) &&
+                InteropAccessor.SameNativeObject(animator!.runtimeAnimatorController, alternate))
+                animator.runtimeAnimatorController = original;
+        }
+    }
 
     internal static Player? ResolveRulerPlayer(RulerAbility ability)
     {
@@ -285,6 +340,26 @@ internal static class AbilityPatches
         return _cachedPlayerOne = best;
     }
 
+    internal static bool IsPlayerTwo(Player? player) =>
+        !IsCoopTransitioning && IsActivePlayer(player) && player!.playerId == 1 &&
+        InteropAccessor.SameNativeObject(FindPlayerTwo(), player);
+
+    internal static bool IsManagedLocalPlayer(Player? player) => IsPlayerOne(player) || IsPlayerTwo(player);
+
+    internal static Player? FindPlayerTwo()
+    {
+        if (IsCoopTransitioning) return null;
+        RefreshPlayerCaches();
+        if (_cachedPlayerTwo is not null) return _cachedPlayerTwo;
+
+        foreach (var candidate in UnityEngine.Object.FindObjectsOfType<Player>())
+        {
+            if (IsActivePlayer(candidate) && candidate.playerId == 1 && candidate.hasLocalAuthority)
+                return _cachedPlayerTwo = candidate;
+        }
+        return null;
+    }
+
     private static void RefreshPlayerCaches()
     {
         var sceneHandle = SceneManager.GetActiveScene().handle;
@@ -296,7 +371,7 @@ internal static class AbilityPatches
         }
         if (!IsActivePlayer(_cachedPlayerOne) || _cachedPlayerOne!.playerId != 0 ||
             InteropAccessor.SameNativeObject(_cachedPlayerOne, _cachedPlayerTwo)) _cachedPlayerOne = null;
-        if (!IsActivePlayer(_cachedPlayerTwo)) _cachedPlayerTwo = null;
+        if (!IsActivePlayer(_cachedPlayerTwo) || _cachedPlayerTwo!.playerId != 1) _cachedPlayerTwo = null;
     }
 
     private static bool IsActivePlayer(Player? player) =>

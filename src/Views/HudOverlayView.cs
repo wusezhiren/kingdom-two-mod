@@ -7,15 +7,15 @@ namespace KingdomThreeIslands.Views;
 public sealed class HudOverlayView
 {
     private static GUIStyle? _labelStyle;
-    private static GUIStyle? _splitscreenLabelStyle;
     private bool _loggedStyleFailure;
     private bool _loggedFirstDraw;
+    private bool _loggedFirstSplitscreenDraw;
 
     /// <summary>根据 HUD 状态绘制日历、经济、技能与点位信息。</summary>
     public void Draw(HudViewState state, float scale, Action<string>? onDiagnostic = null)
     {
         if (Event.current is { type: not EventType.Repaint }) return;
-        if (!state.IsInGameplay) return;
+        if (!state.IsInGameplay || state.Abilities.Count == 0) return;
         if (!TryEnsureStyles())
         {
             if (!_loggedStyleFailure)
@@ -38,20 +38,27 @@ public sealed class HudOverlayView
             // 窄窗口需要容纳三列，低窗口需要容纳主面板与冷却槽。
             scale = Math.Min(effectiveScale, Math.Min(Screen.width / 822f, viewportHeight / 216f));
             virtualBottom = viewportHeight / scale;
-            _splitscreenLabelStyle ??= new GUIStyle(labelStyle);
-            _splitscreenLabelStyle.fontSize = Math.Max(1, Mathf.RoundToInt(labelStyle.fontSize * scale));
-            labelStyle = _splitscreenLabelStyle;
         }
+        var prevFontSize = labelStyle.fontSize;
+        var prevMatrix = GUI.matrix;
+        var prevDepth = GUI.depth;
+        var prevContent = GUI.contentColor;
         var prevColor = GUI.color;
         var prevBackground = GUI.backgroundColor;
         try
         {
+            GUI.matrix = Matrix4x4.identity;
+            GUI.depth = -1000;
+            GUI.contentColor = Color.white;
             GUI.color = Color.white;
+            if (state.IsSplitscreen)
+                labelStyle.fontSize = Math.Max(1, Mathf.RoundToInt(prevFontSize * scale));
+            var resourcesLabel = state.InfiniteResourcesEnabled ? "  [F10无限资源]" : string.Empty;
             GUI.backgroundColor = new Color(0.05f, 0.06f, 0.07f, 0.92f);
             GUI.Box(ScaledRect(12, state.IsSplitscreen ? 10 : 12, 420, state.IsSplitscreen ? 172 : 176, scale), string.Empty);
             GUI.backgroundColor = Color.white;
             GUI.Label(ScaledRect(22, 18, 398, 26, scale), $"第{state.Calendar.TotalDay}天 | 第{state.Calendar.IslandIndex + 1}岛 | {FormatSeason(state.Calendar.Season)} | 血月倒计时 {state.Calendar.DaysUntilBloodMoon}天", labelStyle);
-            GUI.Label(ScaledRect(22, 43, 398, 26, scale), $"金币 {state.Economy.Coins}  宝石 {state.Economy.Gems}  银行 {state.Economy.Bank} (+{state.Economy.EstimatedInterest})", labelStyle);
+            GUI.Label(ScaledRect(22, 43, 398, 26, scale), $"金币 {state.Economy.Coins}  宝石 {state.Economy.Gems}  银行 {state.Economy.Bank} (+{state.Economy.EstimatedInterest}){resourcesLabel}", labelStyle);
             GUI.Label(ScaledRect(22, 68, 398, 26, scale), $"平民 {state.Economy.Civilians}  工匠 {state.Economy.Craftsmen}  弓手 {state.Economy.Archers}  农夫 {state.Economy.Farmers}  骑士 {state.Economy.Knights}", labelStyle);
             GUI.Label(ScaledRect(22, 93, 398, 26, scale), $"长矛 {state.Economy.Spearmen}  狂战 {state.Economy.Berserkers}  坐骑 {state.Steed.Current:0}/{state.Steed.Maximum:0} {(state.Steed.IsPanting ? "喘息" : state.Steed.IsRecovering ? "恢复中" : "")}", labelStyle);
             GUI.Label(ScaledRect(22, 118, 398, 26, scale), $"主城 {state.Calendar.CastleLevel}级 | 科技 {state.Calendar.TechAgeLabel}", labelStyle);
@@ -102,15 +109,25 @@ public sealed class HudOverlayView
         }
         finally
         {
+            labelStyle.fontSize = prevFontSize;
+            GUI.matrix = prevMatrix;
+            GUI.depth = prevDepth;
+            GUI.contentColor = prevContent;
             GUI.color = prevColor;
             GUI.backgroundColor = prevBackground;
         }
 
+        if (state.IsSplitscreen && !_loggedFirstSplitscreenDraw)
+        {
+            _loggedFirstSplitscreenDraw = true;
+            onDiagnostic?.Invoke($"HUD splitscreen first draw: screen={Screen.width}x{Screen.height} viewportHeight={viewportHeight} scale={scale} abilities={state.Abilities.Count} poi={state.PointsOfInterest.Count}");
+        }
         if (!_loggedFirstDraw)
         {
             _loggedFirstDraw = true;
             var font = _labelStyle?.font;
-            onDiagnostic?.Invoke($"HUD first draw: screen={Screen.width}x{Screen.height} scale={scale} font={font?.name ?? "default"} cjkSupported={font?.HasCharacter('天') ?? false} abilities={state.Abilities.Count} poi={state.PointsOfInterest.Count}");
+            var cjkSupported = font?.HasCharacter('天') ?? false;
+            onDiagnostic?.Invoke($"HUD first draw: screen={Screen.width}x{Screen.height} scale={scale} font={font?.name ?? "default"} cjkSupported={cjkSupported} abilities={state.Abilities.Count} poi={state.PointsOfInterest.Count}");
         }
     }
 

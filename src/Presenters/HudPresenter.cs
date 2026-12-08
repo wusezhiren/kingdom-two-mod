@@ -16,6 +16,9 @@ public sealed class HudPresenter
     private readonly HudOverlayView _view = new();
     private bool _hudVisible = true;
     private bool _poiVisible = true;
+    private bool _infiniteResourcesEnabled;
+    private float _nextQBlockedLog;
+    private string? _lastQBlockedSignature;
     private HudViewState _state = new();
 
     /// <summary>创建 HUD 协调器。</summary>
@@ -25,12 +28,32 @@ public sealed class HudPresenter
     {
         try
         {
-            if (Input.GetKeyDown(_config.ToggleHudKey.Value)) _hudVisible = !_hudVisible;
+            if (Input.GetKeyDown(_config.ToggleHudKey.Value))
+            {
+                _hudVisible = !_hudVisible;
+                LogDiagnostic($"HUD toggled: visible={_hudVisible && _config.EnableHud.Value}");
+            }
             if (Input.GetKeyDown(_config.TogglePoiKey.Value)) _poiVisible = !_poiVisible;
+            if (Input.GetKeyDown(_config.InfiniteResourcesKey.Value))
+            {
+                _infiniteResourcesEnabled = !_infiniteResourcesEnabled;
+                LogDiagnostic($"Infinite resources toggled: enabled={_infiniteResourcesEnabled}");
+            }
+
+            var hudVisible = _hudVisible && _config.EnableHud.Value;
+            _state = _telemetry.Capture(_poiVisible, hudVisible, _infiniteResourcesEnabled);
             var canUseAbilityInput = _state.IsInGameplay && Time.timeScale > 0.001f && _telemetry.CanPlayerUseAbilities();
-            var triggeredRuler = _abilities.TryTrigger(AbilitySlotType.CharacterQ, Time.time,
-                canUseAbilityInput && Input.GetKeyDown(_config.SlotQKey.Value));
-            if (triggeredRuler) _telemetry.InvalidateAbilitiesCache();
+            var triggeredRuler = false;
+            if (Input.GetKeyDown(_config.SlotQKey.Value))
+            {
+                triggeredRuler = _abilities.TryTrigger(AbilitySlotType.CharacterQ, Time.time, canUseAbilityInput);
+                if (triggeredRuler)
+                {
+                    _lastQBlockedSignature = null;
+                    _telemetry.InvalidateAbilitiesCache();
+                }
+                else LogQBlocked(canUseAbilityInput);
+            }
             if (_abilities.TryTrigger(AbilitySlotType.SteedW, Time.time, canUseAbilityInput && Input.GetKeyDown(_config.SlotWKey.Value)))
                 _telemetry.InvalidateAbilitiesCache();
 
@@ -39,8 +62,6 @@ public sealed class HudPresenter
                 (!triggeredRuler || !CampaignPatches.IsClassicBiomeActive()) &&
                 _abilities.TryTrigger(AbilitySlotType.ArtifactE, Time.time, true))
                 _telemetry.InvalidateAbilitiesCache();
-            var hudVisible = _hudVisible && _config.EnableHud.Value;
-            _state = _telemetry.Capture(_poiVisible, hudVisible);
         }
         catch (Exception exception)
         {
@@ -49,6 +70,21 @@ public sealed class HudPresenter
     }
     /// <summary>将纯状态快照交给视图绘制。</summary>
     public void OnGUI() { if (_hudVisible && _config.EnableHud.Value) _view.Draw(_state, _config.HudScale.Value, LogDiagnostic); }
+
+    private void LogQBlocked(bool canInput)
+    {
+        var now = Time.unscaledTime;
+        if (now < _nextQBlockedLog) return;
+        var handler = _abilities.GetHandler(AbilitySlotType.CharacterQ);
+        var status = (handler as GameAbilitySlotHandler)?.ReadRulerDiagnostics(Time.time) ?? default;
+        var state = $"inGameplay={_state.IsInGameplay} canInput={canInput} hasHandler={handler is not null} alive={status.Alive} active={status.Active} canActivate={status.CanActivate} canCancel={status.CanCancel}";
+        var cooldownAnimation = status.CooldownAnimationOver?.ToString() ?? "unknown";
+        var signature = $"{state} cooling={status.CooldownRemaining > 0.001f} cdAnimOver={cooldownAnimation}";
+        if (signature == _lastQBlockedSignature) return;
+        _lastQBlockedSignature = signature;
+        _nextQBlockedLog = now + 3f;
+        LogDiagnostic(FormattableString.Invariant($"Ability Q blocked: {state} cdRem={status.CooldownRemaining:0.00} cdAnimOver={cooldownAnimation}"));
+    }
 
     private static void LogDiagnostic(string message) => RuntimeServices.Log?.LogInfo(message);
 }

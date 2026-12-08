@@ -106,4 +106,22 @@ Exception: System.NullReferenceException: Object reference not set to an instanc
 
 ### 已定位的独立错误
 
-`BerserkerPatches.QueuePotionShop` 调用 `planner.QueueNewShopForPlacement(PotionShop, default)`，而互操作签名是 `QueueNewShopForPlacement(ShopType, Il2CppSystem.Nullable<Side>)`。当前传 `default` 触发了 `System.Buffer.Memmove` 的空引用。该调用与商店放置有关，建议开发端核对该参数是否需要显式构造 `Nullable<Side>`，或改用不依赖该 trampoline 的路径。[BerserkerPatches.cs](src/Patches/BerserkerPatches.cs)
+`BerserkerPatches.QueuePotionShop` 调用 `planner.QueueNewShopForPlacement(PotionShop, default)`。补查发现这里有两处独立的互操作问题。调用点向接受 `Il2CppSystem.Nullable<Side>` 的方法传入托管空引用，Harmony 也挂钩了两个包含该参数的原生方法。日志中的 `System.Buffer.Memmove` 出现在原生到托管跳板，说明单独修正调用点仍会留下跳板风险。 [BerserkerPatches.cs](src/Patches/BerserkerPatches.cs) · [CampaignPatches.cs](src/Patches/CampaignPatches.cs)
+
+### 本轮根因与修复
+
+1. **商店规划崩溃。** Windows x64 按值传递空 `Nullable<Side>` 时，跳板把寄存器中的零值当作地址复制。删除 `QueueNewShopForPlacement` 和 `AttemptPlaceShop` 的 Harmony 前缀，药水屋改传显式构造的空 `Nullable<Side>`。保留商店科技等级与 `castle.noWorkshop` 门禁。主城追平等级及重新入队之后、商店规划器处理读档及边境更新之前，倒序剔除经典战役尚未解锁的石器商店队列项。
+2. **Q 槽卡死与失绑。** 冷却时间已经走完时，火把恢复事件或协程仍可能因熄火、疾跑打断、换马或角色停用而漏掉收尾。经典君主启用时检查到期状态，常态给原版动画额外 1.5 秒。确认无法取消后，停止残留协程与冷却指示，并恢复完成标记。Miriam 的人物及火把动画器若仍使用临时控制器，则恢复已保存的原版控制器。经典 Q 处理器缺失或失活时按 0.5 秒节流重绑，DLC 从当前原版骑手恢复插件快捷槽。按 Q 失败时按状态去重并至少间隔 3 秒记录 `Ability Q blocked: ...`，包含游戏态、输入权限、绑定、存活和冷却。
+3. **经典双人 P2 技能。** 此前骑手初始化只放行 P1。现在经典本地 P2 复用失活容器克隆骑手，未选择经典君主时补为 Miriam，外观写入玩家索引 1。激活骑手后修复玩家、动画、火把和 Gebel 坐骑引用，准备特效池，并由 `UpdateControllerInput()` 恢复 P2 原生输入。换马、重建模型、实际付费玩家的商店和雕像回调，以及稳定分屏中的遥测均可触发就绪检查。双人切换期间暂停补齐，P1 继续独占插件 Q/W/E 和君主名册同步。
+4. **分屏 F6 HUD。** 同场景存档仍有效时保留游戏态标记和最近的完整快照，结合 `InPlayableStateOrMenu` 补充判断。F6 重显后重新采集世界及技能数据；玩家瞬态失活时最多沿用同场景的完整快照，恢复后继续重算。绘制时固定 IMGUI 矩阵、深度和颜色，结束后恢复五项 GUI 全局状态及标签字号。新增 `HUD gameplay changed`、`HUD splitscreen changed`、`HUD toggled` 和 `HUD splitscreen first draw`。
+5. **F10 无限金币和宝石。** `[Debug] InfiniteResourcesKey` 默认 F10，开关初始关闭，状态在本次运行的经典战役中跨岛和重开保留。Interop 的 `Wallet.InfiniteMoney` 是静态开关，补币则逐个作用于 P1 和活跃 P2 的钱包。按钱袋容量计算目标，并用实际剩余空间限制每次补充，保留原有高额余额。HUD 隐藏时仍同步，重显后经济行带 `[F10无限资源]`。停用时关闭全局无限扣费标志并保留现有余额。日志为 `Infinite resources toggled: enabled=...`。
+
+### Windows 复验清单
+
+本节为待执行的 Windows 实机复验。Linux Release 构建、发布 DLL 比对及静态检查已完成。
+
+1. 从经典第 1 岛和第 2 岛分别测试读档、边境更新、主城追平及重新入队。第 2 岛解锁石头科技后确认 4 级主城仍无石器商店，升至 5 级后可放置工坊、长矛手和药水屋。确认日志中的 `System.Buffer.Memmove`、`QueueNewShopForPlacement`、`OnP2JoinLeave` 和 `P2StateChanged` 异常为零。
+2. 在第 1 岛用 Miriam、第 2 岛用 Gebel 分别连续施放至少 10 次，覆盖昼夜切换、疾跑、换马、暂停及双人加入退出。确认冰柱或蝙蝠效果、冷却和再次触发。若触发修复，检查 `Ruler cooldown recovered`；在冷却或暂停时按 Q，检查 `Ability Q blocked` 的字段、去重和最短间隔。
+3. 经典战役中加入、退出和重新加入 P2，检查默认 Miriam、P2 原生键位及手柄、换马后能力和特效。在后续岛屿分别用两位玩家付费，核对个人外观、P2 原生技能及 P1 Q/W/E 归属。用 Dead Lands 与 Norse Lands 验证 DLC 原版技能和合作流程。
+4. 双人模式反复按 F6 和 F7，覆盖暂停、窄窗口、读档及返回单人。确认重显后完整面板、Q/W/E 和 POI 位于 P1 上半屏，P2 界面不受 IMGUI 状态影响，四种 HUD 诊断日志与实际操作吻合。
+5. 经典第 1 岛单人和双人分别开启 F10，检查低余额补充、近满钱袋、高于目标余额、隐藏 HUD 和 P2 重新加入。造船前往第 2 岛并检查状态仍生效，关闭后确认正常扣费。最后从开启 F10 的经典存档切进 DLC，确认无限消费标志已清除，DLC 钱包沿用原版。

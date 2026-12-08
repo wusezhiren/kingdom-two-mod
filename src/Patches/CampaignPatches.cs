@@ -173,7 +173,11 @@ internal static class CastleCatchupPatch
 {
     private static void Prefix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
 
-    private static void Postfix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
+    private static void Postfix(Castle __instance)
+    {
+        CampaignPatches.ApplyCastleRules(__instance);
+        ShopPlannerGatePatch.PruneCastleQueue(__instance);
+    }
 }
 
 /// <summary>在主城重新入队建筑前同步解锁状态。</summary>
@@ -181,37 +185,60 @@ internal static class CastleCatchupPatch
 internal static class CastleReQueueBuildingsPatch
 {
     private static void Prefix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
+
+    private static void Postfix(Castle __instance) => ShopPlannerGatePatch.PruneCastleQueue(__instance);
 }
 
-/// <summary>在高级兵种屋入队和落地时执行石器时代解锁规则。</summary>
+/// <summary>在原生商店规划前清理尚未解锁的石器商店。</summary>
 [HarmonyPatch(typeof(ShopPlanner))]
 internal static class ShopPlannerGatePatch
 {
-    [HarmonyPrefix]
-    [HarmonyPatch(nameof(ShopPlanner.QueueNewShopForPlacement), typeof(ShopType), typeof(Il2CppSystem.Nullable<Side>))]
-    private static bool QueueNewShopForPlacementPrefix(ShopType __0) => CanPlaceShop(__0);
+    private static ShopPlanner? _planner;
 
     [HarmonyPrefix]
-    [HarmonyPatch(nameof(ShopPlanner.AttemptPlaceShop), typeof(ShopType), typeof(Il2CppSystem.Nullable<Side>), typeof(bool), typeof(int))]
-    private static bool AttemptPlaceShopPrefix(ShopType __0) => CanPlaceShop(__0);
+    [HarmonyPatch(nameof(ShopPlanner.OnBorderUpdate))]
+    private static void BeforeBorderUpdate(ShopPlanner __instance) => PruneQueue(__instance);
+
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(ShopPlanner.OnLevelLoaded))]
+    private static void BeforeLevelLoaded(ShopPlanner __instance) => PruneQueue(__instance);
 
     [HarmonyPostfix]
     [HarmonyPatch(nameof(ShopPlanner.GetTechAgeForShop), typeof(ShopType))]
     private static void GetTechAgeForShopPostfix(ShopType __0, ref TechnologyAge __result)
     {
-        if (RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
+        if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
         if (__result < TechnologyAge.Stone && IsStoneTierShop(__0, CampaignPatches.FindActiveCastle()))
             __result = TechnologyAge.Stone;
     }
 
-    private static bool CanPlaceShop(ShopType shopType)
+    internal static void PruneCastleQueue(Castle castle)
     {
-        CampaignPatches.SyncFromActiveSave();
-        var campaign = RuntimeServices.Campaign;
-        if (campaign is not { IsClassicCampaign: true }) return true;
+        if (!CampaignPatches.IsClassicBiomeActive()) return;
+        var scene = castle.gameObject.scene.handle;
+        if (!InteropAccessor.IsAlive(_planner) || !_planner!.gameObject.activeInHierarchy ||
+            _planner.gameObject.scene.handle != scene)
+            _planner = UnityEngine.Object.FindObjectsOfType<ShopPlanner>()
+                .FirstOrDefault(planner => planner.gameObject.scene.handle == scene);
+        PruneQueue(_planner);
+    }
 
+    private static void PruneQueue(ShopPlanner? planner)
+    {
+        if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(planner)) return;
+        _planner = planner;
+        var queue = planner!._queuedShopPlacements;
+        if (!InteropAccessor.IsAlive(queue)) return;
+        CampaignPatches.SyncFromActiveSave();
+        if (RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign) return;
         var castle = CampaignPatches.FindActiveCastle();
-        return !IsStoneTierShop(shopType, castle) || campaign.CanUnlockStoneTierShops((int?)castle?.level ?? campaign.CurrentCastleLevel);
+        var unlocked = campaign.CanUnlockStoneTierShops((int?)castle?.level ?? campaign.CurrentCastleLevel);
+        if (unlocked) return;
+        for (var i = queue.Count - 1; i >= 0; i--)
+        {
+            var entry = queue[i];
+            if (InteropAccessor.IsAlive(entry) && IsStoneTierShop(entry.shopType, castle)) queue.RemoveAt(i);
+        }
     }
 
     private static bool IsStoneTierShop(ShopType shopType, Castle? activeCastle)

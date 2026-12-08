@@ -106,6 +106,16 @@ public sealed class GameAbilitySlotHandler : IAbilitySlotHandler
     public bool CanTrigger(float currentTime) => IsEquipped &&
         (Probe(_canCancel) || (ReadCooldownRemaining(currentTime) <= 0.001f && Probe(_canActivate)));
 
+    internal (bool Alive, bool Active, bool CanActivate, bool CanCancel, float CooldownRemaining, bool? CooldownAnimationOver)
+        ReadRulerDiagnostics(float currentTime)
+    {
+        if (!InteropAccessor.IsAlive(Owner)) return default;
+        var ruler = Owner.TryCast<RulerAbility>();
+        var active = InteropAccessor.IsAlive(ruler) && ruler!.isActiveAndEnabled;
+        return (true, active, active && ruler!.CanActivate(), active && ruler!.CanCancel(),
+            ReadCooldownRemaining(currentTime), ruler?.isCooldownAnimationOver);
+    }
+
     public bool TryTrigger()
     {
         if (!IsEquipped) return false;
