@@ -193,3 +193,24 @@ Windows 实机复验待执行。
 ### 判断
 
 这两个切换商店（换神器、换君主）仍未在经典第 2 岛成功生成。错误发生在游戏侧 `LevelBlock.ComputeDimensions()`，通常是注入的方块模板内某个列表为空或尺寸数据不完整，导致按索引读取越界。建议开发端核对 `ClassicBlockInjector` 为 `ChangeItemOfPowerShop` 和 `ChangeRulerShop` 构造的 `LevelBlock` 数据是否与游戏期望的维度/占位列表一致。[ClassicBlockInjector.cs](src/Patches/ClassicBlockInjector.cs)
+
+## 经典方块“已存在但实际不可见”问题（2026-12-09）
+
+玩家反馈第 2 岛看不到解锁神器与解救君主的方块，但日志显示注入器将 `HeimdalItem` 和 `UnlockNewRulerStatue` 判为 `AlreadyPresentOrUnlocked` 并跳过放置。
+
+```text
+[Info   :KingdomThreeIslands] [ClassicBlockInjector] phase=Backfill island=2 kind=HeimdalItem skipped reason=AlreadyPresentOrUnlocked
+[Info   :KingdomThreeIslands] [ClassicBlockInjector] phase=Backfill island=2 kind=UnlockNewRulerStatue skipped reason=AlreadyPresentOrUnlocked
+```
+
+本轮没有任何 `Backfill ... method=CloneInto` 的实际放置日志，说明注入器没有在场景中新建这些方块，玩家自然看不到。
+
+### 判断
+
+`IsBackfillPresent` 或 `IsUnlocked` 把“存档已解锁”当成“场景里已有实体方块”而跳过。对 `UnlockNewRulerStatue`，只要 `GetRulerStatus(model).lockState == Unlocked` 就直接跳过；对 `HeimdalItem`，只要 `ArtifactPatches.IsArtifactUnlocked(item)` 为真也跳过。这样存档解锁状态与实体方块是否存在被混为一谈。
+
+建议：
+
+- 把“已解锁”和“场景中存在可交互方块”分开判断。即使已解锁，也应确认场景中存在实体块；不存在则继续注入。
+- 对 `IsBackfillPresent` 的 `GetComponentsInChildren<T>(true)`，需要排除 `!activeInHierarchy`、模板/提示对象，避免把不可见或未激活对象当成已放置。
+- 增加放置成功的 `CloneInto` 日志，便于确认实体方块确实出现在可玩区域。[ClassicBlockInjector.cs](src/Patches/ClassicBlockInjector.cs)
