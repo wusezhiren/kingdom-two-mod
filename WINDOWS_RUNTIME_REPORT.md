@@ -214,3 +214,19 @@ Windows 实机复验待执行。
 - 把“已解锁”和“场景中存在可交互方块”分开判断。即使已解锁，也应确认场景中存在实体块；不存在则继续注入。
 - 对 `IsBackfillPresent` 的 `GetComponentsInChildren<T>(true)`，需要排除 `!activeInHierarchy`、模板/提示对象，避免把不可见或未激活对象当成已放置。
 - 增加放置成功的 `CloneInto` 日志，便于确认实体方块确实出现在可玩区域。[ClassicBlockInjector.cs](src/Patches/ClassicBlockInjector.cs)
+
+## P2 缺少 POI 左右标注（2026-12-09）
+
+P2 已有坐骑耐力和技能显示，但没有“传送门、难民营、商人”等左右方向与距离标注。
+
+### 原因
+
+`PlayerTwoHudViewData` 只包含 `Coins`、`Gems`、`HasSteed`、`Steed`、`RulerAbility`、`SteedAbility`，没有 POI 字段。`DrawPlayerTwo` 也只绘制金币、耐力、技能，不绘制 `PointsOfInterest`。[HudStateDtos.cs](src/Models/HudStateDtos.cs) · [HudOverlayView.cs](src/Views/HudOverlayView.cs)
+
+POI 采集 `CapturePointsOfInterest` 只基于一号玩家 `activePlayer`，结果存入 `HudViewState.PointsOfInterest`，P2 未复用。
+
+### 建议
+
+- 在 `PlayerTwoHudViewData` 增加 P2 的 `IReadOnlyList<PoiMarkerViewData>`。
+- 为 P2 单独采集相对 P2 的传送门、难民营、商人、坐骑、宝箱等方位和距离。
+- 在 `DrawPlayerTwo` 中绘制 `◄/► 距离` 标记。
