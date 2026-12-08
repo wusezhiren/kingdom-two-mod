@@ -211,7 +211,16 @@ internal static class AbilityPatches
         if (IsCoopTransitioning || !InteropAccessor.IsAlive(ability) || !ability.isActiveAndEnabled ||
             ability.isCooldownAnimationOver || !CampaignPatches.IsClassicBiomeActive() ||
             !(Time.time >= ability.nextActivationTime + (onEnable ? 0f : 1.5f)) ||
-            ability.TryCast<Rulers.ItemBasedRulerAbility>() is not null || ability.CanCancel()) return;
+            ability.TryCast<Rulers.ItemBasedRulerAbility>() is not null) return;
+
+        try
+        {
+            if (ability.CanCancel()) return;
+        }
+        catch (Exception)
+        {
+            return;
+        }
 
         try
         {

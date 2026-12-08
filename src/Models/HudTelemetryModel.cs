@@ -51,6 +51,15 @@ public sealed class HudTelemetryModel
     private int? _lastSteedId;
     private float _lastSteedStamina;
     private float _observedMaxSteedStamina;
+    private Player? _cachedPlayerTwo;
+    private Wallet? _cachedPlayerTwoWallet;
+    private Steed? _cachedPlayerTwoSteed;
+    private int? _lastP2SteedId;
+    private float _lastP2SteedStamina;
+    private float _observedMaxP2SteedStamina;
+    private RulerAbility? _cachedPlayerTwoRulerAbility;
+    private SteedAbility? _cachedPlayerTwoSteedAbility;
+    private PlayerTwoHudViewData _cachedPlayerTwoState;
     private HudViewState _cached = new();
 
     public Player? ActivePlayer => InteropAccessor.IsAlive(_cachedPlayer) ? _cachedPlayer : null;
@@ -74,6 +83,7 @@ public sealed class HudTelemetryModel
         if (_observedCoopRevision != coopRevision)
         {
             _observedCoopRevision = coopRevision;
+            ResetPlayerTwoCaches();
             _pendingCoopRebind = true;
             _ensuredSceneRuler = false;
             _nextRulerEnsureRetry = 0f;
@@ -91,10 +101,12 @@ public sealed class HudTelemetryModel
         _wasHudVisible = hudVisible;
         _wasShowPoi = showPoi;
 
-        if (visibilityChanged || resourcesChanged || now >= _nextRefresh)
+        bool? isSplitscreen = _lastIsSplitscreen ? DetectSplitscreen() : null;
+        var p2SceneChanged = _cachedPlayerTwoState.IsAvailable && SceneManager.GetActiveScene().handle != _cachedSceneHandle;
+        if (visibilityChanged || resourcesChanged || isSplitscreen == false || p2SceneChanged || now >= _nextRefresh)
         {
             var baseInterval = Mathf.Max(0.2f, _config.TelemetryRefreshInterval.Value);
-            _cached = CaptureWorld(showPoi, hudVisible, now, poiJustShown);
+            _cached = CaptureWorld(showPoi, hudVisible, now, poiJustShown, isSplitscreen ?? DetectSplitscreen());
             _nextRefresh = now + baseInterval;
             return _cached;
         }
@@ -104,10 +116,10 @@ public sealed class HudTelemetryModel
         if (_needsFullSnapshot || AbilityPatches.IsCoopTransitioning || !InteropAccessor.IsAlive(_cachedPlayer) ||
             !_cachedPlayer!.gameObject.activeInHierarchy) return _cached;
         RefreshAbilities(now);
-        return _cached = CopySnapshot(_cached.ShowPoi, DetectSplitscreen());
+        return _cached = CopySnapshot(_cached.ShowPoi, isSplitscreen ?? DetectSplitscreen());
     }
 
-    private HudViewState CaptureWorld(bool showPoi, bool hudVisible, float now, bool forcePoiScan)
+    private HudViewState CaptureWorld(bool showPoi, bool hudVisible, float now, bool forcePoiScan, bool isSplitscreen)
     {
         var sceneHandle = SceneManager.GetActiveScene().handle;
         if (sceneHandle != _cachedSceneHandle)
@@ -116,13 +128,17 @@ public sealed class HudTelemetryModel
             _needsFullSnapshot = hudVisible;
         }
 
-        var isSplitscreen = DetectSplitscreen();
         if (_lastIsSplitscreen != isSplitscreen)
         {
             _lastIsSplitscreen = isSplitscreen;
+            if (!isSplitscreen) ResetPlayerTwoCaches();
             RuntimeServices.Log?.LogInfo($"HUD splitscreen changed: isSplitscreen={isSplitscreen} scene={sceneHandle}");
         }
-        if (AbilityPatches.IsCoopTransitioning) return CopySnapshot(showPoi && hudVisible, isSplitscreen);
+        if (AbilityPatches.IsCoopTransitioning)
+        {
+            ResetPlayerTwoCaches();
+            return CopySnapshot(showPoi && hudVisible, isSplitscreen);
+        }
 
         var player = ResolvePlayer();
         var director = player is null ? null : ResolveDirector(now);
@@ -140,11 +156,13 @@ public sealed class HudTelemetryModel
         }
 
         var classicBiome = CampaignPatches.IsClassicBiomeActive();
-        var playerTwo = classicBiome && isSplitscreen && (inGameplay || hasSave) ? AbilityPatches.FindPlayerTwo() : null;
-        SyncInfiniteResources(inGameplay ? player : null, playerTwo, _infiniteResourcesRequested && classicBiome && hasSave);
+        var playerTwo = isSplitscreen && (inGameplay || hasSave) ? AbilityPatches.FindPlayerTwo() : null;
+        SyncInfiniteResources(inGameplay ? player : null, classicBiome ? playerTwo : null,
+            _infiniteResourcesRequested && classicBiome && hasSave);
 
         if (!inGameplay)
         {
+            if (_cachedPlayerTwoState.IsAvailable && !IsActive(playerTwo)) ResetPlayerTwoCaches();
             if (hasSave && markedForCurrentScene)
                 return CopySnapshot(showPoi && hudVisible, isSplitscreen);
             if (!hasSave) RuntimeServices.ResetGameplayState();
@@ -230,7 +248,7 @@ public sealed class HudTelemetryModel
                 _ensuredSceneRuler = RulerPatches.EnsurePlayerOneRulerReady(activePlayer);
                 if (_ensuredSceneRuler) InvalidateAbilitiesCache();
             }
-            if (isSplitscreen) RulerPatches.EnsurePlayerTwoRulerReady(playerTwo);
+            if (classicBiome && isSplitscreen) RulerPatches.EnsurePlayerTwoRulerReady(playerTwo);
             _pendingCoopRebind = !_ensuredSceneRuler && _pendingCoopRebind;
         }
         else if (qMissing || _pendingCoopRebind)
@@ -262,12 +280,14 @@ public sealed class HudTelemetryModel
                 : null;
         var bank = Math.Max(0, _cachedBanker?._stashedCoins ?? 0);
         var interest = bank < 3 ? 0 : Math.Min(8, (int)Math.Ceiling(bank * 0.07d));
+        if (isSplitscreen) CapturePlayerTwo(playerTwo, refreshOptionalSingletons);
         if (now >= _nextAbilityRefresh) RefreshAbilities(now);
 
         var snapshot = new HudViewState
         {
             IsInGameplay = true,
             IsSplitscreen = isSplitscreen,
+            PlayerTwo = isSplitscreen ? _cachedPlayerTwoState : default,
             InfiniteResourcesEnabled = _infiniteResourcesEnabled,
             ShowPoi = showPoi,
             Calendar = new CalendarBloodMoonViewData
@@ -328,6 +348,7 @@ public sealed class HudTelemetryModel
         _cachedBanker = null;
         _cachedCastle = null;
         _cachedSteed = null;
+        ResetPlayerTwoCaches();
         _steedSlotPlayer = null;
         _cachedPortals = Array.Empty<Portal>();
         _cachedPopulation = default;
@@ -341,7 +362,9 @@ public sealed class HudTelemetryModel
 
     private void RefreshAbilities(float now)
     {
-        _cachedAbilities = _abilities.Capture(Time.time);
+        var gameTime = Time.time;
+        _cachedAbilities = _abilities.Capture(gameTime);
+        if (_lastIsSplitscreen && _cachedPlayerTwoState.IsAvailable) RefreshPlayerTwoAbilities(gameTime);
         _nextAbilityRefresh = now + 0.1f;
     }
 
@@ -349,6 +372,7 @@ public sealed class HudTelemetryModel
     {
         IsInGameplay = inGameplay ?? _cached.IsInGameplay,
         IsSplitscreen = isSplitscreen,
+        PlayerTwo = isSplitscreen ? _cachedPlayerTwoState : default,
         InfiniteResourcesEnabled = _infiniteResourcesEnabled,
         ShowPoi = showPoi,
         Calendar = _cached.Calendar,
@@ -437,19 +461,8 @@ public sealed class HudTelemetryModel
 
     private SteedStaminaViewData CaptureSteed(Player player, bool allowScan)
     {
-        var previousSteed = _cachedSteed;
-        var steed = player.steed;
-        if (!InteropAccessor.IsAlive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player))
-        {
-            steed = null;
-            if (InteropAccessor.IsAlive(_cachedSteed) && InteropAccessor.SameNativeObject(_cachedSteed!.Rider, player))
-                steed = _cachedSteed;
-            else if (allowScan)
-                steed = UnityEngine.Object.FindObjectsOfType<Steed>().FirstOrDefault(candidate =>
-                    InteropAccessor.IsAlive(candidate) && InteropAccessor.SameNativeObject(candidate.Rider, player));
-        }
-        _cachedSteed = steed;
-        var steedChanged = !InteropAccessor.SameNativeObject(previousSteed, steed);
+        var stamina = CaptureSteedStamina(player, ref _cachedSteed, ref _lastSteedId, ref _lastSteedStamina,
+            ref _observedMaxSteedStamina, allowScan, out var steedChanged);
         if (_campaign.IsClassicCampaign && steedChanged)
         {
             _ensuredSceneRuler = false;
@@ -458,39 +471,231 @@ public sealed class HudTelemetryModel
         if (!InteropAccessor.SameNativeObject(_steedSlotPlayer, player) || steedChanged)
         {
             _steedSlotPlayer = player;
-            AbilityPatches.SyncPlayerOneSteed(player, steed);
+            AbilityPatches.SyncPlayerOneSteed(player, _cachedSteed);
             InvalidateAbilitiesCache();
         }
-        if (!InteropAccessor.IsAlive(steed)) return default;
+        return stamina;
+    }
+
+    private static SteedStaminaViewData CaptureSteedStamina(Player player, ref Steed? cachedSteed,
+        ref int? lastSteedId, ref float lastStamina, ref float observedMax, bool allowScan, out bool steedChanged)
+    {
+        var previousSteed = cachedSteed;
+        var steed = player.steed;
+        if (!IsActive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player))
+        {
+            steed = null;
+            if (IsActive(cachedSteed) && InteropAccessor.SameNativeObject(cachedSteed!.Rider, player))
+                steed = cachedSteed;
+            else if (allowScan)
+                steed = UnityEngine.Object.FindObjectsOfType<Steed>().FirstOrDefault(candidate =>
+                    IsActive(candidate) && InteropAccessor.SameNativeObject(candidate.Rider, player));
+        }
+        cachedSteed = steed;
+        steedChanged = !InteropAccessor.SameNativeObject(previousSteed, steed);
+        if (!IsActive(steed))
+        {
+            lastSteedId = null;
+            return default;
+        }
 
         var steedId = steed!.GetInstanceID();
         var rawStamina = steed.Stamina;
-        if (_lastSteedId != steedId)
+        if (lastSteedId != steedId)
         {
-            _lastSteedId = steedId;
-            _lastSteedStamina = rawStamina;
-            _observedMaxSteedStamina = MathF.Max(1f, rawStamina);
+            lastSteedId = steedId;
+            lastStamina = rawStamina;
+            observedMax = MathF.Max(1f, rawStamina);
         }
         else
         {
-            _observedMaxSteedStamina = MathF.Max(_observedMaxSteedStamina, rawStamina);
+            observedMax = MathF.Max(observedMax, rawStamina);
         }
 
         var isTired = steed.IsTired;
         var puffThreshold = steed.PuffThreshold;
-        var isRecovering = rawStamina > _lastSteedStamina + 0.0005f ||
-            (rawStamina < _observedMaxSteedStamina - 0.001f && !player.isRunning && !isTired && steed.standStaminaRate > 0f);
+        var isRecovering = rawStamina > lastStamina + 0.0005f ||
+            (rawStamina < observedMax - 0.001f && !player.isRunning && !isTired && steed.standStaminaRate > 0f);
         var isPanting = steed.PuffActive || isTired || (puffThreshold > 0f && rawStamina <= puffThreshold);
-        _lastSteedStamina = rawStamina;
+        lastStamina = rawStamina;
 
-        var displayScale = _observedMaxSteedStamina <= 1.5f ? 100f : 1f;
+        var displayScale = observedMax <= 1.5f ? 100f : 1f;
         return new SteedStaminaViewData
         {
             Current = rawStamina * displayScale,
-            Maximum = _observedMaxSteedStamina * displayScale,
+            Maximum = observedMax * displayScale,
             IsRecovering = isRecovering,
             IsPanting = isPanting
         };
+    }
+
+    private static bool IsActive(Component? component) =>
+        InteropAccessor.IsAlive(component) && component!.gameObject.activeInHierarchy;
+
+    private void ResetPlayerTwoCaches()
+    {
+        _cachedPlayerTwo = null;
+        _cachedPlayerTwoWallet = null;
+        _cachedPlayerTwoSteed = null;
+        _lastP2SteedId = null;
+        _lastP2SteedStamina = 0f;
+        _observedMaxP2SteedStamina = 0f;
+        _cachedPlayerTwoRulerAbility = null;
+        _cachedPlayerTwoSteedAbility = null;
+        _cachedPlayerTwoState = default;
+    }
+
+    private void CapturePlayerTwo(Player? player, bool allowScan)
+    {
+        try
+        {
+            if (!IsActive(player) || InteropAccessor.SameNativeObject(player, _cachedPlayer))
+            {
+                if (_cachedPlayerTwo is not null) ResetPlayerTwoCaches();
+                return;
+            }
+            var playerChanged = !InteropAccessor.SameNativeObject(_cachedPlayerTwo, player);
+            if (playerChanged) ResetPlayerTwoCaches();
+            _cachedPlayerTwo = player;
+
+            var wallet = player!.wallet;
+            if (!IsActive(wallet) || (InteropAccessor.IsAlive(wallet._playerRef) &&
+                    !InteropAccessor.SameNativeObject(wallet._playerRef, player)))
+            {
+                wallet = _cachedPlayerTwoWallet;
+                if (!IsActive(wallet) || !InteropAccessor.SameNativeObject(wallet!._playerRef, player))
+                    wallet = allowScan || playerChanged
+                        ? UnityEngine.Object.FindObjectsOfType<Wallet>().FirstOrDefault(candidate =>
+                            IsActive(candidate) && InteropAccessor.SameNativeObject(candidate._playerRef, player))
+                        : null;
+            }
+            _cachedPlayerTwoWallet = wallet;
+
+            var stamina = CaptureSteedStamina(player, ref _cachedPlayerTwoSteed, ref _lastP2SteedId,
+                ref _lastP2SteedStamina, ref _observedMaxP2SteedStamina, allowScan || playerChanged, out var steedChanged);
+            RulerAbility? ruler = null;
+            try { ruler = RulerPatches.GetPlayerTwoAbility(player); }
+            catch (Exception) { }
+            var steedAbility = _cachedPlayerTwoSteedAbility;
+            if (steedChanged || !IsActive(steedAbility) || !steedAbility!.isActiveAndEnabled)
+            {
+                steedAbility = IsActive(_cachedPlayerTwoSteed)
+                    ? FindPlayerTwoSteedAbility(_cachedPlayerTwoSteed!)
+                    : null;
+            }
+
+            if (playerChanged || steedChanged || !InteropAccessor.SameNativeObject(ruler, _cachedPlayerTwoRulerAbility) ||
+                !InteropAccessor.SameNativeObject(steedAbility, _cachedPlayerTwoSteedAbility)) InvalidateAbilitiesCache();
+            _cachedPlayerTwoRulerAbility = ruler;
+            _cachedPlayerTwoSteedAbility = steedAbility;
+            _cachedPlayerTwoState = _cachedPlayerTwoState with
+            {
+                IsAvailable = true,
+                Coins = wallet?.Coins ?? player.coins,
+                Gems = wallet?.Gems ?? player.gems,
+                HasSteed = IsActive(_cachedPlayerTwoSteed),
+                Steed = stamina
+            };
+        }
+        catch (Exception)
+        {
+            ResetPlayerTwoCaches();
+        }
+    }
+
+    private static SteedAbility? FindPlayerTwoSteedAbility(Steed steed)
+    {
+        try
+        {
+            return steed.GetComponentsInChildren<SteedAbility>(true).FirstOrDefault(ability =>
+                IsActive(ability) && ability.isActiveAndEnabled && !ability.IsAutomaticAbility);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private void RefreshPlayerTwoAbilities(float now)
+    {
+        if (!IsActive(_cachedPlayerTwo))
+        {
+            ResetPlayerTwoCaches();
+            return;
+        }
+
+        _cachedPlayerTwoState = _cachedPlayerTwoState with
+        {
+            RulerAbility = CapturePlayerTwoAbility(_cachedPlayerTwoRulerAbility, AbilitySlotType.CharacterQ, "P2", now),
+            SteedAbility = CapturePlayerTwoAbility(_cachedPlayerTwoSteedAbility, AbilitySlotType.SteedW, "坐骑", now)
+        };
+    }
+
+    private AbilitySlotSnapshot CapturePlayerTwoAbility(Behaviour? ability, AbilitySlotType slot, string label, float now)
+    {
+        var empty = new AbilitySlotSnapshot { Slot = slot, KeyLabel = label, AbilityName = "技能" };
+        try
+        {
+            if (!IsActive(ability) || !ability!.isActiveAndEnabled) return empty;
+
+            string name;
+            float cooldown;
+            float remaining;
+            bool active;
+            if (ability is RulerAbility ruler)
+            {
+                if (InteropAccessor.IsAlive(ruler.player) &&
+                    !InteropAccessor.SameNativeObject(ruler.player, _cachedPlayerTwo)) return empty;
+                var nativeName = InteropAccessor.GetNativeTypeName(ruler);
+                var itemAbility = ruler.TryCast<Rulers.ItemBasedRulerAbility>();
+                if (InteropAccessor.IsAlive(itemAbility))
+                {
+                    var item = itemAbility!.CurrentItem;
+                    if (!InteropAccessor.IsAlive(item) || itemAbility.CurrentItemType == ItemOfPower.ItemType.None) return empty;
+                    name = ArtifactRosterModel.ResolveDisplayName(itemAbility.CurrentItemType);
+                    if (string.IsNullOrEmpty(name)) name = itemAbility.CurrentItemType.ToString();
+                    cooldown = item.ItemCooldown > 0f ? item.ItemCooldown : item._itemCooldown;
+                    var itemRemaining = item.CooldownRemaining();
+                    remaining = itemRemaining >= 0f ? itemRemaining : item._nextActivationTime - now;
+                    active = itemAbility._channelingStarted || itemAbility.CanCancel();
+                }
+                else
+                {
+                    name = RulerRosterModel.ResolveAbilityDisplayName(nativeName);
+                    if (string.IsNullOrEmpty(name)) name = nativeName;
+                    cooldown = ruler.cooldown;
+                    remaining = ruler.nextActivationTime - now;
+                    active = ruler.CanCancel();
+                }
+            }
+            else if (ability is SteedAbility steed)
+            {
+                if (!IsActive(_cachedPlayerTwoSteed) ||
+                    !InteropAccessor.SameNativeObject(_cachedPlayerTwoSteed!.Rider, _cachedPlayerTwo)) return empty;
+                name = SteedPoolModel.ResolveAbilityDisplayName(InteropAccessor.GetNativeTypeName(steed));
+                cooldown = steed._cooldown;
+                remaining = steed._nextActivationTime - now;
+                active = steed.IsAbilityInProgress;
+            }
+            else return empty;
+
+            remaining = Math.Max(0f, remaining);
+            return new AbilitySlotSnapshot
+            {
+                Slot = slot,
+                KeyLabel = label,
+                AbilityName = name,
+                IsEquipped = true,
+                IsActive = active,
+                CooldownTotal = cooldown,
+                CooldownRemaining = remaining,
+                NormalizedProgress = cooldown <= 0f ? 1f : Math.Clamp(1f - remaining / cooldown, 0f, 1f)
+            };
+        }
+        catch (Exception)
+        {
+            return empty;
+        }
     }
 
     private static (int Civilians, int Craftsmen, int Archers, int Farmers, int Spearmen, int Berserkers, int Knights)

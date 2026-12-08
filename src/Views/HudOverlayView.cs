@@ -10,6 +10,7 @@ public sealed class HudOverlayView
     private bool _loggedStyleFailure;
     private bool _loggedFirstDraw;
     private bool _loggedFirstSplitscreenDraw;
+    private bool _loggedFirstSplitscreenP2Draw;
 
     /// <summary>根据 HUD 状态绘制日历、经济、技能与点位信息。</summary>
     public void Draw(HudViewState state, float scale, Action<string>? onDiagnostic = null)
@@ -73,23 +74,22 @@ public sealed class HudOverlayView
             var slotY = state.IsSplitscreen ? Math.Max(188f, virtualBottom - 32f) : virtualBottom - 42f;
             foreach (var slot in state.Abilities)
             {
-                GUI.backgroundColor = new Color(0.10f, 0.12f, 0.14f, 0.92f);
-                GUI.Box(ScaledRect(slotX, slotY, 128f, 24, scale), string.Empty);
+                DrawAbility(slot, slotX, slotY, 128f, scale, 0f, labelStyle);
+                slotX += 136f;
+            }
 
-                if (slot.IsEquipped)
+            if (state.IsSplitscreen && state.PlayerTwo.IsAvailable)
+            {
+                var p2OriginPx = Mathf.Ceil(Screen.height * 0.5f + 10f);
+                if (p2OriginPx + 92f * scale <= Screen.height)
                 {
-                    var fillWidth = 128f * Math.Clamp(slot.NormalizedProgress, 0f, 1f);
-                    if (fillWidth > 0f)
+                    DrawPlayerTwo(state.PlayerTwo, p2OriginPx, scale, labelStyle);
+                    if (!_loggedFirstSplitscreenP2Draw)
                     {
-                        GUI.backgroundColor = new Color(0.24f, 0.72f, 0.52f, 1f);
-                        GUI.Box(ScaledRect(slotX, slotY, fillWidth, 24, scale), string.Empty);
+                        _loggedFirstSplitscreenP2Draw = true;
+                        onDiagnostic?.Invoke($"HUD splitscreen P2 first draw: screen={Screen.width}x{Screen.height} originY={p2OriginPx} scale={scale}");
                     }
                 }
-
-                GUI.backgroundColor = Color.white;
-                GUI.color = Color.white;
-                GUI.Label(ScaledRect(slotX + 4, slotY - 1, 120f, 26, scale), FormatAbilityLabel(slot), labelStyle);
-                slotX += 136f;
             }
 
             if (state.ShowPoi)
@@ -130,6 +130,40 @@ public sealed class HudOverlayView
             onDiagnostic?.Invoke($"HUD first draw: screen={Screen.width}x{Screen.height} scale={scale} font={font?.name ?? "default"} cjkSupported={cjkSupported} abilities={state.Abilities.Count} poi={state.PointsOfInterest.Count}");
         }
     }
+
+    private static void DrawPlayerTwo(PlayerTwoHudViewData p2, float origin, float scale, GUIStyle style)
+    {
+        GUI.backgroundColor = new Color(0.05f, 0.06f, 0.07f, 0.92f);
+        GUI.Box(ScaledRectOffset(12, 0, 320, 58, scale, origin), string.Empty);
+        GUI.backgroundColor = Color.white;
+        GUI.Label(ScaledRectOffset(22, 6, 300, 26, scale, origin), $"P2 | 金币 {p2.Coins}  宝石 {p2.Gems}", style);
+        var steed = p2.Steed;
+        var stamina = p2.HasSteed
+            ? $"坐骑 {steed.Current:0}/{steed.Maximum:0} {(steed.IsPanting ? "喘息" : steed.IsRecovering ? "恢复中" : "")}"
+            : "坐骑 无";
+        GUI.Label(ScaledRectOffset(22, 31, 300, 26, scale, origin), stamina, style);
+        DrawAbility(p2.RulerAbility, 12, 64, 156, scale, origin, style);
+        if (p2.SteedAbility.IsEquipped) DrawAbility(p2.SteedAbility, 176, 64, 156, scale, origin, style);
+    }
+
+    private static void DrawAbility(AbilitySlotSnapshot slot, float x, float y, float width, float scale, float origin,
+        GUIStyle style)
+    {
+        GUI.backgroundColor = new Color(0.10f, 0.12f, 0.14f, 0.92f);
+        GUI.Box(ScaledRectOffset(x, y, width, 24, scale, origin), string.Empty);
+        var fillWidth = width * Math.Clamp(slot.NormalizedProgress, 0f, 1f);
+        if (slot.IsEquipped && fillWidth > 0f)
+        {
+            GUI.backgroundColor = new Color(0.24f, 0.72f, 0.52f, 1f);
+            GUI.Box(ScaledRectOffset(x, y, fillWidth, 24, scale, origin), string.Empty);
+        }
+        GUI.backgroundColor = Color.white;
+        GUI.color = Color.white;
+        GUI.Label(ScaledRectOffset(x + 4, y - 1, width - 8, 26, scale, origin), FormatAbilityLabel(slot), style);
+    }
+
+    private static Rect ScaledRectOffset(float x, float y, float width, float height, float scale, float origin) =>
+        new(x * scale, origin + y * scale, width * scale, height * scale);
 
     private static Rect ScaledRect(float x, float y, float width, float height, float scale) => new(x * scale, y * scale, width * scale, height * scale);
 

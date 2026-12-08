@@ -41,11 +41,24 @@ public readonly struct CalendarBloodMoonViewData
 public readonly struct EconomyPopulationViewData { public int Coins { get; init; } public int Gems { get; init; } public int Bank { get; init; } public int EstimatedInterest { get; init; } public int Civilians { get; init; } public int Craftsmen { get; init; } public int Workers { get; init; } public int Archers { get; init; } public int Farmers { get; init; } public int Spearmen { get; init; } public int Berserkers { get; init; } public int Knights { get; init; } }
 /// <summary>点位相对玩家的方位数据。</summary>
 public readonly struct PoiMarkerViewData { public string Label { get; init; } public float DeltaX { get; init; } public float Distance { get; init; } }
+/// <summary>分屏第二位玩家的独立统计。</summary>
+public readonly struct PlayerTwoHudViewData
+{
+    public bool IsAvailable { get; init; }
+    public int Coins { get; init; }
+    public int Gems { get; init; }
+    public bool HasSteed { get; init; }
+    public SteedStaminaViewData Steed { get; init; }
+    public AbilitySlotSnapshot RulerAbility { get; init; }
+    public AbilitySlotSnapshot SteedAbility { get; init; }
+}
+
 /// <summary>视图使用的完整 HUD 快照。</summary>
 public sealed class HudViewState
 {
     public bool IsInGameplay { get; init; }
     public bool IsSplitscreen { get; init; }
+    public PlayerTwoHudViewData PlayerTwo { get; init; }
     public bool InfiniteResourcesEnabled { get; init; }
     public bool ShowPoi { get; init; }
     public SteedStaminaViewData Steed { get; init; }

@@ -2,6 +2,7 @@ using System;
 using Il2CppInterop.Runtime.Injection;
 using UnityEngine;
 using KingdomThreeIslands.Presenters;
+using KingdomThreeIslands.Patches;
 
 namespace KingdomThreeIslands.Core;
 
@@ -19,7 +20,11 @@ public sealed class ModRuntimeHost : MonoBehaviour
         _presenter = presenter;
     }
     /// <summary>转发 Unity 每帧更新。</summary>
-    public void Update() => _presenter?.Update();
+    public void Update()
+    {
+        ClassicBlockInjector.TickPendingBackfill();
+        _presenter?.Update();
+    }
     /// <summary>转发 Unity IMGUI 绘制阶段。</summary>
     public void OnGUI() => _presenter?.OnGUI();
 }

@@ -6,6 +6,7 @@ using KingdomThreeIslands.Models;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Biomes = BiomeHolder.Biomes;
+using ItemType = ItemOfPower.ItemType;
 
 namespace KingdomThreeIslands.Patches;
 
@@ -19,6 +20,52 @@ internal static class RulerPatches
     private static GameObject? _templateContainer;
     private static RulerAbility? _playerTwoAbility;
     private static int _playerTwoAbilityCoopRevision;
+    private static int _playerTwoSceneHandle = -1;
+    private static bool _playerTwoInputReady;
+    private static float _nextPlayerTwoRebindRetry;
+
+    private static void ResetPlayerTwoContext()
+    {
+        var scene = SceneManager.GetActiveScene().handle;
+        var revision = AbilityPatches.CoopRevision;
+        if (_playerTwoAbilityCoopRevision == revision && _playerTwoSceneHandle == scene) return;
+        _playerTwoAbilityCoopRevision = revision;
+        _playerTwoSceneHandle = scene;
+        _playerTwoAbility = null;
+        _playerTwoInputReady = false;
+        _nextPlayerTwoRebindRetry = 0f;
+    }
+
+    internal static RulerAbility? GetPlayerTwoAbility(Player? p2)
+    {
+        if (!InteropAccessor.IsAlive(p2) || !p2!.gameObject.activeInHierarchy || AbilityPatches.IsCoopTransitioning)
+            return null;
+        var activeRider = p2._activeRider;
+        var steed = p2.steed;
+        var steedRider = InteropAccessor.IsAlive(steed) && InteropAccessor.SameNativeObject(steed.Rider, p2)
+            ? steed.activeRider : null;
+        if (_playerTwoAbilityCoopRevision == AbilityPatches.CoopRevision &&
+            _playerTwoSceneHandle == SceneManager.GetActiveScene().handle &&
+            InteropAccessor.IsAlive(_playerTwoAbility) && _playerTwoAbility!.isActiveAndEnabled &&
+            InteropAccessor.SameNativeObject(_playerTwoAbility.player, p2) &&
+            InteropAccessor.IsAlive(activeRider) && _playerTwoAbility.transform.IsChildOf(activeRider.transform))
+            return _playerTwoAbility;
+        return FindAbility(activeRider) ?? FindAbility(steedRider);
+
+        RulerAbility? FindAbility(Rider? rider)
+        {
+            if (!InteropAccessor.IsAlive(rider) || !rider!.gameObject.activeInHierarchy) return null;
+            foreach (var ability in rider.GetComponentsInChildren<RulerAbility>(true))
+            {
+                if (!InteropAccessor.IsAlive(ability) || !ability.isActiveAndEnabled ||
+                    (InteropAccessor.IsAlive(ability.player) && !InteropAccessor.SameNativeObject(ability.player, p2)) ||
+                    (ability.TryCast<Rulers.ItemBasedRulerAbility>() is { } item && item.CurrentItemType == ItemType.None))
+                    continue;
+                return ability;
+            }
+            return null;
+        }
+    }
 
     internal static bool EnsurePlayerOneRulerReady(Player? player) =>
         AbilityPatches.IsPlayerOne(player) && ApplyClassicRuler(player!, selectDefault: true, playerTwo: false);
@@ -26,6 +73,7 @@ internal static class RulerPatches
     internal static void EnsurePlayerTwoRulerReady(Player? p2)
     {
         if (!CampaignPatches.IsClassicBiomeActive() || !AbilityPatches.IsPlayerTwo(p2)) return;
+        ResetPlayerTwoContext();
         var rider = p2!._activeRider;
         var steed = p2.steed;
         if (_playerTwoAbilityCoopRevision == AbilityPatches.CoopRevision &&
@@ -35,7 +83,12 @@ internal static class RulerPatches
             InteropAccessor.SameNativeObject(steed.Rider, p2) && InteropAccessor.SameNativeObject(steed.activeRider, rider) &&
             _playerTwoAbility.transform.IsChildOf(rider.transform))
         {
-            AbilityPatches.RecoverStuckRulerCooldown(_playerTwoAbility);
+            if (!_playerTwoInputReady && Time.unscaledTime >= _nextPlayerTwoRebindRetry)
+            {
+                _nextPlayerTwoRebindRetry = Time.unscaledTime + 0.5f;
+                _playerTwoInputReady = TryRunStep("UpdateControllerInput", _playerTwoAbility.UpdateControllerInput);
+            }
+            TryRunStep("RecoverStuckRulerCooldown", () => AbilityPatches.RecoverStuckRulerCooldown(_playerTwoAbility));
             return;
         }
         RebindPlayerTwoRuler(p2);
@@ -54,8 +107,12 @@ internal static class RulerPatches
         if (IsApplyingRuler || !RuntimeServices.IsInGameplay ||
             RuntimeServices.GameplaySceneHandle != SceneManager.GetActiveScene().handle ||
             !CampaignPatches.IsClassicBiomeActive() || !AbilityPatches.IsPlayerTwo(p2)) return;
+        ResetPlayerTwoContext();
+        if (Time.unscaledTime < _nextPlayerTwoRebindRetry) return;
         _playerTwoAbility = null;
-        ApplyClassicRuler(p2!, selectDefault: true, playerTwo: true);
+        _playerTwoInputReady = false;
+        if (!ApplyClassicRuler(p2!, selectDefault: true, playerTwo: true) || !_playerTwoInputReady)
+            _nextPlayerTwoRebindRetry = Time.unscaledTime + 0.5f;
     }
 
     private static void RebindLocalRuler(Player? player)
@@ -68,15 +125,20 @@ internal static class RulerPatches
     private static bool ApplyClassicRuler(Player player, bool selectDefault, bool playerTwo)
     {
         if (AbilityPatches.IsCoopTransitioning || IsApplyingRuler) return false;
+        var step = "ValidatePlayer";
         IsApplyingRuler = true;
         try
         {
             if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign)
                 return false;
 
+            if (!InteropAccessor.IsAlive(player) || !player.gameObject.activeInHierarchy) return false;
             var steed = player.steed;
-            if (!InteropAccessor.IsAlive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player)) return false;
-            EnsureClassicSteedRiders(steed);
+            if (!InteropAccessor.IsAlive(steed) || !steed.gameObject.activeInHierarchy ||
+                !InteropAccessor.SameNativeObject(steed.Rider, player)) return false;
+            TryRunStep("EnsureSteedRiders", () => EnsureClassicSteedRiders(steed));
+            step = "SelectModel";
+            var previousRider = player._activeRider;
 
             var save = CampaignSaveData.current;
             if (selectDefault && !playerTwo && InteropAccessor.IsAlive(save))
@@ -98,46 +160,56 @@ internal static class RulerPatches
                 if (!InteropAccessor.IsAlive(pairs) || !pairs.TryGetValue(MonarchType.Miriam, out var defaultRider) ||
                     !InteropAccessor.IsAlive(defaultRider)) return false;
 
-                if (InteropAccessor.IsAlive(save)) save!.SetPlayerAppearance(MonarchType.Miriam, playerTwo ? 1 : 0);
+                if (InteropAccessor.IsAlive(save))
+                    TryRunStep("SetPlayerAppearance", () => save!.SetPlayerAppearance(MonarchType.Miriam, playerTwo ? 1 : 0));
                 player.model = MonarchType.Miriam;
-                player.SetupPlayerModel();
+                TryRunStep("PrepareRiderAbilities", () =>
+                {
+                    var target = PrepareTargetRider(steed, player, MonarchType.Miriam);
+                    if (InteropAccessor.IsAlive(target)) player._activeRider = target;
+                });
+                TryRunStep("SetupPlayerModel", player.SetupPlayerModel);
             }
 
             if (!RulerRosterModel.Contains(player.model)) return false;
-            var activeRider = player._activeRider;
-            var repairRefs = !InteropAccessor.IsAlive(activeRider) || activeRider.riderModel != player.model;
-            var pairsForModel = steed._riderObjectPairs;
-            if (InteropAccessor.IsAlive(pairsForModel) && pairsForModel.TryGetValue(player.model, out var visual) &&
-                InteropAccessor.IsAlive(visual))
-                PrepareRiderAbilities(visual.GetComponent<Rider>(), player, steed);
-            EnsureActiveRiderVisual(steed, player.model);
+            TryRunStep("SetActiveRiderVisual", () => EnsureActiveRiderVisual(steed, player, player.model));
+            step = "PrepareActiveAbility";
             var steedRider = steed.activeRider;
-            if (!InteropAccessor.IsAlive(steedRider) || steedRider.riderModel != player.model) return false;
-            if (repairRefs || !InteropAccessor.SameNativeObject(player._activeRider, steedRider))
+            if (InteropAccessor.IsAlive(steedRider) && steedRider.riderModel == player.model &&
+                (!InteropAccessor.SameNativeObject(previousRider, steedRider) ||
+                 !InteropAccessor.SameNativeObject(player._activeRider, steedRider)))
             {
                 player._activeRider = steedRider;
-                player.ResetAnimRefs();
+                TryRunStep("ResetAnimRefs", player.ResetAnimRefs);
             }
 
             if (!playerTwo) campaign.Rulers.TrySyncFromMonarchType(player.model);
-            var ability = PrepareActiveAbility(player, steed, player.model);
-            if (ability is null) return false;
+            var ability = PrepareActiveAbility(player, steed, player.model, out var inputReady);
+            if (ability is null)
+            {
+                RuntimeServices.Interop?.WarnOnce("Player.RebindClassicRuler.PrepareActiveAbility",
+                    "The active classic ruler ability is unavailable.");
+                return false;
+            }
             if (playerTwo)
             {
                 _playerTwoAbility = ability;
-                _playerTwoAbilityCoopRevision = AbilityPatches.CoopRevision;
+                _playerTwoInputReady = inputReady;
                 return true;
             }
 
+            step = "BindRuler";
             AbilityPatches.BindRuler(ability);
             var bound = RuntimeServices.Abilities?.GetHandler(AbilitySlotType.CharacterQ) is GameAbilitySlotHandler handler &&
                 InteropAccessor.SameNativeObject(handler.Owner, ability);
-            if (bound) ArtifactPatches.EnsurePlayerOneArtifactReady(player);
+            if (bound) TryRunStep("EnsureArtifact", () => ArtifactPatches.EnsurePlayerOneArtifactReady(player));
+            else RuntimeServices.Interop?.WarnOnce("Player.RebindClassicRuler.BindRuler",
+                "The Q slot owner does not match the active ruler ability.");
             return bound;
         }
         catch (Exception exception)
         {
-            RuntimeServices.Interop?.WarnOnce("Player.RebindClassicRuler", $"Could not update the classic ruler ({exception.GetType().Name}).");
+            WarnStep(step, exception);
             return false;
         }
         finally
@@ -145,6 +217,24 @@ internal static class RulerPatches
             IsApplyingRuler = false;
         }
     }
+
+    private static bool TryRunStep(string step, Action action)
+    {
+        try
+        {
+            action();
+            return true;
+        }
+        catch (Exception exception)
+        {
+            WarnStep(step, exception);
+            return false;
+        }
+    }
+
+    private static void WarnStep(string step, Exception exception) =>
+        RuntimeServices.Interop?.WarnOnce("Player.RebindClassicRuler." + step,
+            $"Player.RebindClassicRuler.{step} ({exception.GetType().Name}): {ClassicBlockInjector.Ascii(exception.Message)}");
 
     private static Transform GetTemplateContainer()
     {
@@ -170,52 +260,72 @@ internal static class RulerPatches
         if (!InteropAccessor.IsAlive(anchor)) anchor = steed.transform;
         foreach (var model in ClassicRiderModels)
         {
-            var pairedObject = pairs.ContainsKey(model) ? pairs[model] : null;
-            Rider? rider = null;
-            foreach (var candidate in riders)
+            TryRunStep("EnsureSteedRiders." + model, () =>
             {
-                if (!InteropAccessor.IsAlive(candidate) || candidate.riderModel != model) continue;
-                rider = candidate;
-                break;
-            }
+                var pairedObject = pairs.ContainsKey(model) ? pairs[model] : null;
+                Rider? rider = null;
+                foreach (var candidate in riders)
+                {
+                    if (!InteropAccessor.IsAlive(candidate) || candidate.riderModel != model) continue;
+                    rider = candidate;
+                    break;
+                }
 
-            if (InteropAccessor.IsAlive(pairedObject))
-            {
+                if (InteropAccessor.IsAlive(pairedObject))
+                {
+                    if (!InteropAccessor.IsAlive(rider))
+                    {
+                        rider = pairedObject!.GetComponent<Rider>();
+                        if (InteropAccessor.IsAlive(rider)) riders.Add(rider!);
+                    }
+                    return;
+                }
+
                 if (!InteropAccessor.IsAlive(rider))
                 {
-                    rider = pairedObject!.GetComponent<Rider>();
-                    if (InteropAccessor.IsAlive(rider)) riders.Add(rider!);
+                    if (!InteropAccessor.IsAlive(data)) return;
+                    var prefab = data!.GetRiderPrefab(model);
+                    if (!InteropAccessor.IsAlive(prefab)) return;
+                    rider = UnityEngine.Object.Instantiate(prefab, GetTemplateContainer(), false);
+                    rider.gameObject.SetActive(false);
+                    rider.transform.SetParent(anchor, false);
+                    riders.Add(rider);
                 }
-                continue;
-            }
-
-            if (!InteropAccessor.IsAlive(rider))
-            {
-                if (!InteropAccessor.IsAlive(data)) continue;
-                var prefab = data!.GetRiderPrefab(model);
-                if (!InteropAccessor.IsAlive(prefab)) continue;
-                rider = UnityEngine.Object.Instantiate(prefab, GetTemplateContainer(), false);
-                rider.gameObject.SetActive(false);
-                rider.transform.SetParent(anchor, false);
-                riders.Add(rider);
-            }
-            pairs[model] = rider!.gameObject;
+                pairs[model] = rider!.gameObject;
+            });
         }
     }
 
-    private static void EnsureActiveRiderVisual(Steed? steed, MonarchType model)
-    {
-        if (!InteropAccessor.IsAlive(steed)) return;
-        var rider = steed!.activeRider;
-        if (InteropAccessor.IsAlive(rider) && rider!.riderModel == model && rider.gameObject.activeSelf) return;
-        TrySetRiderVisual(steed, model);
-    }
-
-    private static void TrySetRiderVisual(Steed steed, MonarchType model)
+    private static Rider? PrepareTargetRider(Steed steed, Player player, MonarchType model)
     {
         var pairs = steed._riderObjectPairs;
-        if (!InteropAccessor.IsAlive(pairs) || !pairs.TryGetValue(model, out var visual) || !InteropAccessor.IsAlive(visual)) return;
-        steed.SetActiveRiderVisual(model);
+        if (!InteropAccessor.IsAlive(pairs) || !pairs.TryGetValue(model, out var visual) || !InteropAccessor.IsAlive(visual))
+            return null;
+        var rider = visual.GetComponent<Rider>();
+        PrepareRiderAbilities(rider, player, steed);
+        return rider;
+    }
+
+    private static void EnsureActiveRiderVisual(Steed steed, Player player, MonarchType model)
+    {
+        var rider = steed.activeRider;
+        if (InteropAccessor.IsAlive(rider) && rider.riderModel == model && rider.gameObject.activeInHierarchy) return;
+        TrySetRiderVisual(steed, player, model);
+    }
+
+    private static void TrySetRiderVisual(Steed steed, Player player, MonarchType model)
+    {
+        var target = PrepareTargetRider(steed, player, model);
+        if (!InteropAccessor.IsAlive(target)) return;
+        player._activeRider = target;
+        if (TryRunStep("SetActiveRiderVisual", () => steed.SetActiveRiderVisual(model)) &&
+            InteropAccessor.SameNativeObject(steed.activeRider, target) && target!.gameObject.activeInHierarchy) return;
+
+        var previous = steed.activeRider;
+        if (InteropAccessor.IsAlive(previous) && !InteropAccessor.SameNativeObject(previous, target))
+            TryRunStep("DeactivatePreviousRider", () => previous.gameObject.SetActive(false));
+        steed.activeRider = target;
+        TryRunStep("ActivateFallbackRider", () => target!.gameObject.SetActive(true));
     }
 
     private static void PrepareRiderAbilities(Rider? rider, Player? player, Steed steed)
@@ -224,13 +334,28 @@ internal static class RulerPatches
         foreach (var ability in rider!.GetComponentsInChildren<RulerAbility>(true))
         {
             if (!InteropAccessor.IsAlive(ability)) continue;
-            ability.player = player;
-            if (ability.TryCast<GebelRulerAbility>() is { } gebel) gebel.steed = steed;
+            TryRunStep("PrepareRiderAbilities", () =>
+            {
+                ability.player = player;
+                if (ability.TryCast<GebelRulerAbility>() is { } gebel) gebel.steed = steed;
+                PrepareAnimator(ability, rider);
+                if (IsApplyingRuler && !InteropAccessor.IsAlive(ability.controllerInput))
+                    TryRunStep("UpdateControllerInputBeforeActivation", ability.UpdateControllerInput);
+            });
         }
     }
 
-    private static RulerAbility? PrepareActiveAbility(Player player, Steed steed, MonarchType model)
+    private static void PrepareAnimator(RulerAbility ability, Rider rider)
     {
+        if (InteropAccessor.IsAlive(ability.animator)) return;
+        var animator = rider.Animator;
+        if (!InteropAccessor.IsAlive(animator)) animator = rider.GetComponentInChildren<Animator>(true);
+        if (InteropAccessor.IsAlive(animator)) ability.animator = animator;
+    }
+
+    private static RulerAbility? PrepareActiveAbility(Player player, Steed steed, MonarchType model, out bool inputReady)
+    {
+        inputReady = false;
         var nativeName = model + "RulerAbility";
         RulerAbility? inactiveMatch = null;
         var ability = FindOnRider(player._activeRider) ?? FindOnRider(steed!.activeRider);
@@ -249,22 +374,25 @@ internal static class RulerPatches
 
         ability!.player = player;
         if (ability.TryCast<GebelRulerAbility>() is { } gebel) gebel.steed = steed;
-        if (!ability.isActiveAndEnabled) TrySetRiderVisual(steed, model);
-        if (!ability.isActiveAndEnabled) return null;
-
         var activeRider = player._activeRider;
         if (InteropAccessor.IsAlive(activeRider))
-        {
-            if (!InteropAccessor.IsAlive(ability.animator) && InteropAccessor.IsAlive(activeRider.Animator))
-                ability.animator = activeRider.Animator;
-            if (!InteropAccessor.IsAlive(ability.torchObject) && InteropAccessor.IsAlive(activeRider.torch))
-                ability.SetupRulerTorch(activeRider.torch);
-        }
-        if (ability.TryCast<MiriamRulerAbility>() is { } miriam) ClassicVfxPoolHelper.EnsurePool(miriam.icePillar);
+            TryRunStep("PrepareAnimator", () => PrepareAnimator(ability, activeRider));
+        if (!ability.isActiveAndEnabled)
+            TryRunStep("SetActiveRiderVisual", () => TrySetRiderVisual(steed, player, model));
+        if (!ability.isActiveAndEnabled) return null;
 
+        TryRunStep("SetupRulerTorch", () =>
+        {
+            if (InteropAccessor.IsAlive(activeRider) && !InteropAccessor.IsAlive(ability.torchObject) &&
+                InteropAccessor.IsAlive(activeRider.torch)) ability.SetupRulerTorch(activeRider.torch);
+        });
+        TryRunStep("PrewarmRulerEffect", () =>
+        {
+            if (ability.TryCast<MiriamRulerAbility>() is { } miriam) ClassicVfxPoolHelper.EnsurePool(miriam.icePillar);
+        });
         // 使用原版流程从游戏玩家解析对应的 Rewired 输入玩家。
-        ability.UpdateControllerInput();
-        AbilityPatches.RecoverStuckRulerCooldown(ability);
+        inputReady = TryRunStep("UpdateControllerInput", ability.UpdateControllerInput);
+        TryRunStep("RecoverStuckRulerCooldown", () => AbilityPatches.RecoverStuckRulerCooldown(ability));
         return ability;
 
         RulerAbility? FindOnRider(Rider? rider) => InteropAccessor.IsAlive(rider)
@@ -446,171 +574,13 @@ internal static class RulerPatches
     [HarmonyPatch(typeof(LevelLayout), nameof(LevelLayout.Generate), typeof(LevelConfig))]
     private static class RulerStatueLayoutPatch
     {
-        private const float StatueScale = 0.8f;
-        private static LevelBlock? _unlockTemplate;
-        private static LevelBlock? _changeTemplate;
-
         [HarmonyPriority(Priority.Last)]
         private static void Postfix(LevelLayout __instance, LevelConfig __0)
         {
-            if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance) ||
-                !InteropAccessor.IsAlive(__0) || !InteropAccessor.IsAlive(__instance.layout)) return;
-
-            var holder = BiomeHolder.inst;
-            var island = SteedPoolLayoutPatch.ResolveIslandIndex(__0);
-            if (island is not (1 or 2)) return;
-
-            CampaignPatches.SyncFromActiveSave();
-            var biomes = holder.biomeData;
-            var deadlandsIndex = BiomeHolder.DeadlandsBiomeIndex;
-            var deadlands = InteropAccessor.IsAlive(biomes) && deadlandsIndex >= 0 && deadlandsIndex < biomes.Length
-                ? biomes[deadlandsIndex]
-                : null;
-
-            AddStatue<UnlockNewRulerStatue>(__instance, __0, deadlands, ref _unlockTemplate, LevelBlockSide.Right);
-            AddStatue<ChangeRulerShop>(__instance, __0, deadlands, ref _changeTemplate, LevelBlockSide.Left);
-        }
-
-        private static void AddStatue<T>(LevelLayout layout, LevelConfig config, BiomeData? deadlands, ref LevelBlock? template,
-            LevelBlockSide preferredSide) where T : Component
-        {
-            var placements = layout.layout;
-            for (var i = 0; i < placements.Count; i++)
-            {
-                var placement = placements[i];
-                if (InteropAccessor.IsAlive(placement) && InteropAccessor.IsAlive(placement.block) &&
-                    InteropAccessor.IsAlive(placement.block.GetComponentInChildren<T>(true))) return;
-            }
-
-            if (!InteropAccessor.IsAlive(template))
-            {
-                var original = FindOriginal<T>(deadlands);
-                if (!InteropAccessor.IsAlive(original))
-                {
-                    RuntimeServices.Interop?.WarnOnce(typeof(T).Name + ".Prefab", "No original ruler statue prefab was found.");
-                    return;
-                }
-
-                template = CreateTemplate(original!);
-            }
-
-            var otherSide = preferredSide == LevelBlockSide.Left ? LevelBlockSide.Right : LevelBlockSide.Left;
-            if (!TryAddStatue(layout, config, template!, preferredSide) && !TryAddStatue(layout, config, template!, otherSide))
-                RuntimeServices.Log?.LogWarning($"Could not place {typeof(T).Name} on either side of the classic campaign layout.");
-        }
-
-        private static T? FindOriginal<T>(BiomeData? deadlands) where T : Component
-        {
-            if (InteropAccessor.IsAlive(deadlands))
-            {
-                // 岛屿配置只记录地块组，因此用 Dead Lands 的地块组筛选已载入的地块。
-                var configs = deadlands!.levelConfigs;
-                var groups = new HashSet<LevelBlockGroup>();
-                if (InteropAccessor.IsAlive(configs))
-                {
-                    for (var i = 0; i < configs.Length; i++)
-                    {
-                        var config = configs[i];
-                        var counts = InteropAccessor.IsAlive(config) ? config.groupCounts : null;
-                        if (!InteropAccessor.IsAlive(counts)) continue;
-                        for (var j = 0; j < counts!.Count; j++)
-                        {
-                            var count = counts[j];
-                            if (InteropAccessor.IsAlive(count) && count.count.max > 0) groups.Add(count.group);
-                        }
-                    }
-                }
-
-                var blocks = Resources.FindObjectsOfTypeAll<LevelBlock>();
-                if (groups.Count > 0 && InteropAccessor.IsAlive(blocks))
-                {
-                    for (var i = 0; i < blocks.Length; i++)
-                    {
-                        var block = blocks[i];
-                        if (!IsPrefab(block) || !(groups.Contains(block.groupOne) || groups.Contains(block.groupTwo) ||
-                            groups.Contains(block.groupThree))) continue;
-                        var target = block.GetComponentInChildren<T>(true);
-                        if (IsPrefab(target)) return target;
-                    }
-                }
-
-                var assets = deadlands.biomeSpecificAssets;
-                if (InteropAccessor.IsAlive(assets))
-                {
-                    var shops = assets.uniqueShopPrefabs;
-                    if (InteropAccessor.IsAlive(shops))
-                    {
-                        for (var i = 0; i < shops.Count; i++)
-                        {
-                            var target = FindInPrefab<T>(shops[i]);
-                            if (target is not null) return target;
-                        }
-                    }
-
-                    var copies = assets.uniquePrefabMasterCopies;
-                    if (InteropAccessor.IsAlive(copies))
-                    {
-                        for (var i = 0; i < copies.Count; i++)
-                        {
-                            var target = FindInPrefab<T>(copies[i]);
-                            if (target is not null) return target;
-                        }
-                    }
-                }
-            }
-
-            return Resources.FindObjectsOfTypeAll<T>().FirstOrDefault(IsPrefab);
-        }
-
-        private static T? FindInPrefab<T>(Component? source) where T : Component
-        {
-            if (!IsPrefab(source)) return null;
-            var target = source!.GetComponentInChildren<T>(true);
-            return IsPrefab(target) ? target : null;
-        }
-
-        private static bool IsPrefab(Component? component) => InteropAccessor.IsAlive(component) &&
-            InteropAccessor.IsAlive(component!.gameObject) && !component.gameObject.scene.IsValid();
-
-        private static LevelBlock CreateTemplate(Component original)
-        {
-            var parent = GetTemplateContainer();
-            var originalBlock = original.GetComponentInParent<LevelBlock>(true);
-
-            LevelBlock block;
-            if (InteropAccessor.IsAlive(originalBlock))
-            {
-                var clone = UnityEngine.Object.Instantiate(originalBlock!.gameObject, parent, false);
-                clone.SetActive(true);
-                block = clone.GetComponent<LevelBlock>();
-            }
-            else
-            {
-                // 独立的金币商店需要地块外壳，原版组件保留在子物体上。
-                var wrapper = new GameObject(original.gameObject.name + "Block");
-                wrapper.transform.SetParent(parent, false);
-                var clone = UnityEngine.Object.Instantiate(original.gameObject, wrapper.transform, false);
-                clone.transform.localPosition = Vector3.zero;
-                clone.SetActive(true);
-                block = wrapper.AddComponent<LevelBlock>();
-                block.groupOne = original is UnlockNewRulerStatue ? LevelBlockGroup.UnlockNewRulerStatue : LevelBlockGroup.Statues;
-            }
-
-            ClassicVfxPoolHelper.PrewarmStatue(block);
-            block.ComputeDimensions();
-            block.transform.localScale = new Vector3(StatueScale, StatueScale, 1f);
-            block._left *= StatueScale;
-            block._right *= StatueScale;
-            block._width = Mathf.Max(2, Mathf.RoundToInt(block._width * StatueScale));
-            block._dimensionsComputed = true;
-            return block;
-        }
-
-        private static bool TryAddStatue(LevelLayout layout, LevelConfig config, LevelBlock block, LevelBlockSide side)
-        {
-            var count = layout.layout.Count;
-            layout.AddBlock(config, block, false, new Il2CppSystem.Nullable<LevelBlockSide>(side));
-            return layout.layout.Count > count;
+            if (!ClassicBlockInjector.TryGetGenerationIsland(__instance, __0, out var island)) return;
+            if (island > 0)
+                ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.UnlockNewRulerStatue, LevelBlockSide.Right);
+            ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.ChangeRulerShop, LevelBlockSide.Left);
         }
     }
 

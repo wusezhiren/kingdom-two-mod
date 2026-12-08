@@ -28,7 +28,6 @@ internal static class BerserkerPatches
     private static PayableShop? _potionShop;
     private static Berserker? _berserker;
     private static Peasant? _peasant;
-    private static LevelBlock? _hermitHouse;
     private static FireTower? _fireTower;
     private static ShopPlanner? _planner;
     private static string? _potionTag;
@@ -39,7 +38,7 @@ internal static class BerserkerPatches
 
     private static T? CloneTemplate<T>(T? source) where T : Component
     {
-        if (!IsPrefab(source)) return null;
+        if (!ClassicBlockInjector.IsTemplateSource(source)) return null;
         if (!InteropAccessor.IsAlive(_templateContainer))
         {
             _templateContainer = new GameObject("KingdomThreeIslandsBerserkerTemplates");
@@ -56,9 +55,6 @@ internal static class BerserkerPatches
     }
 
     private static Kingdom? GetKingdom() => Managers.InstExists ? Managers.Inst.kingdom : null;
-
-    private static bool IsPrefab(Component? component) =>
-        InteropAccessor.IsAlive(component) && !component!.gameObject.scene.IsValid();
 
     private static BiomeSpecificAssets? GetNorseAssets()
     {
@@ -133,7 +129,7 @@ internal static class BerserkerPatches
             name.Contains("Brew", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool HasPotionTool(PayableShop? shop) => IsPrefab(shop) &&
+    private static bool HasPotionTool(PayableShop? shop) => ClassicBlockInjector.IsTemplateSource(shop) &&
         InteropAccessor.IsAlive(shop!.itemPrefab) && InteropAccessor.IsAlive(shop.itemPrefab.TryCast<DroppableTool>()) &&
         !shop.itemPrefab.CompareTag("Untagged");
 
@@ -170,12 +166,12 @@ internal static class BerserkerPatches
         {
             foreach (var copy in assets.uniquePrefabMasterCopies)
             {
-                if (!IsPrefab(copy)) continue;
+                if (!ClassicBlockInjector.IsTemplateSource(copy)) continue;
                 var candidate = copy.GetComponent<T>();
-                if (IsPrefab(candidate)) return candidate;
+                if (ClassicBlockInjector.IsTemplateSource(candidate)) return candidate;
             }
         }
-        return Resources.FindObjectsOfTypeAll<T>().FirstOrDefault(IsPrefab);
+        return Resources.FindObjectsOfTypeAll<T>().FirstOrDefault(ClassicBlockInjector.IsTemplateSource);
     }
 
     [HarmonyPatch(typeof(PrefabManager), nameof(PrefabManager.GetPrefabById), typeof(int))]
@@ -398,56 +394,28 @@ internal static class BerserkerPatches
         [HarmonyPriority(Priority.Last)]
         private static void Postfix(LevelLayout __instance, LevelConfig __0)
         {
-            if (!CampaignPatches.IsClassicBiomeActive()) return;
-            CampaignPatches.SyncFromActiveSave();
-            var island = SteedPoolLayoutPatch.ResolveIslandIndex(__0);
-            var model = RuntimeServices.Berserkers;
-            if (island is not (1 or 2) || model is null || !InteropAccessor.IsAlive(__instance.layout)) return;
-            var save = CampaignSaveData.current;
-            if (island == 1 && model.HermitIsland == 2) return;
-            if (island == 2)
-            {
-                if (!InteropAccessor.IsAlive(save) || model.HermitIsland == 1 || !InteropAccessor.IsAlive(save.hermitStatuses) ||
-                    save.hermitStatuses.Length <= (int)HermitType.Fire) return;
-                var status = save.GetHermitStatus(HermitType.Fire);
-                if (status.position != Hermit.HermitPosition.GemLocked || status.land == 1 ||
-                    IslandSaveContainsFireHermit(save.GetIsland(1))) return;
-            }
-
-            foreach (var placed in __instance.layout)
-            {
-                if (!InteropAccessor.IsAlive(placed) || !IsFireHouse(placed.block)) continue;
-                model.RecordHermitPlacement(island);
-                return;
-            }
-
-            if (GetHermitHouse() is not { } house) return;
-            var blocks = new Il2CppSystem.Collections.Generic.List<LevelBlock>();
-            if (InteropAccessor.IsAlive(__instance.blocks))
-                foreach (var block in __instance.blocks) blocks.Add(block);
-            if (!Enumerable.Range(0, blocks.Count).Any(index => InteropAccessor.SameNativeObject(blocks[index], house)))
-                blocks.Add(house);
-            __instance.blocks = blocks;
-
-            if (TryPlace(LevelBlockSide.Right) || TryPlace(LevelBlockSide.Left))
-                model.RecordHermitPlacement(island);
-            else
-                RuntimeServices.Interop?.WarnOnce("FireHermitLayout", "Could not place the berserker hermit house on either side.");
-
-            bool TryPlace(LevelBlockSide side)
-            {
-                var count = __instance.layout.Count;
-                try
-                {
-                    __instance.AddBlock(__0, house, false, new Il2CppSystem.Nullable<LevelBlockSide>(side));
-                }
-                catch (Exception exception)
-                {
-                    RuntimeServices.Interop?.WarnOnce("FireHermitLayout." + side, exception.Message);
-                }
-                return __instance.layout.Count > count;
-            }
+            if (!ClassicBlockInjector.TryGetGenerationIsland(__instance, __0, out var island) ||
+                !CanPlaceFireHermit(island, fromSave: false)) return;
+            if (ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.HermitHouseFire,
+                    LevelBlockSide.Right))
+                RuntimeServices.Berserkers?.RecordHermitPlacement(island);
         }
+    }
+
+    internal static bool CanPlaceFireHermit(int island, bool fromSave)
+    {
+        var model = RuntimeServices.Berserkers;
+        if (model is null || island is not (1 or 2)) return false;
+        if (island == 1 && model.HermitIsland == 2) return false;
+        if (island == 1 && !fromSave) return true;
+
+        var save = CampaignSaveData.current;
+        if (!InteropAccessor.IsAlive(save) || !InteropAccessor.IsAlive(save.hermitStatuses) ||
+            save.hermitStatuses.Length <= (int)HermitType.Fire) return false;
+        var status = save.GetHermitStatus(HermitType.Fire);
+        return status.position == Hermit.HermitPosition.GemLocked &&
+            (island == 1 || (model.HermitIsland != 1 && status.land != 1 &&
+                !IslandSaveContainsFireHermit(save.GetIsland(1))));
     }
 
     private static bool IslandSaveContainsFireHermit(IslandSaveData? island)
@@ -462,40 +430,6 @@ internal static class BerserkerPatches
                 entry.prefabPath?.Contains(tag, StringComparison.OrdinalIgnoreCase) == true) return true;
         }
         return false;
-    }
-
-    private static bool IsFireHouse(LevelBlock? block) => InteropAccessor.IsAlive(block) &&
-        (block!.groupOne == LevelBlockGroup.HermitHouseFire || block.groupTwo == LevelBlockGroup.HermitHouseFire ||
-         block.groupThree == LevelBlockGroup.HermitHouseFire);
-
-    private static LevelBlock? GetHermitHouse()
-    {
-        if (InteropAccessor.IsAlive(_hermitHouse)) return _hermitHouse;
-        _hermitHouse = CloneTemplate(Resources.FindObjectsOfTypeAll<LevelBlock>()
-            .FirstOrDefault(block => IsPrefab(block) && IsFireHouse(block)));
-        if (!InteropAccessor.IsAlive(_hermitHouse))
-        {
-            RuntimeServices.Interop?.WarnOnce("FireHermitPrefab", "The Norse fire hermit house prefab is unavailable.");
-            return null;
-        }
-
-        var house = _hermitHouse!;
-        house.ComputeDimensions();
-        const float scale = 0.8f;
-        var scaled = new HashSet<int>();
-        foreach (var renderer in house.GetComponentsInChildren<Renderer>(true))
-        {
-            var node = renderer.transform;
-            if (InteropAccessor.SameNativeObject(node, house.transform) || node.childCount != 0 ||
-                InteropAccessor.IsAlive(node.GetComponent<Collider2D>()) || InteropAccessor.IsAlive(node.GetComponent<Collider>()) ||
-                InteropAccessor.IsAlive(node.GetComponent<Payable>()) || !scaled.Add(node.GetInstanceID())) continue;
-            node.localScale = Vector3.Scale(node.localScale, new Vector3(scale, scale, 1f));
-        }
-        house._left *= scale;
-        house._right *= scale;
-        house._width = Mathf.Max(2, Mathf.RoundToInt(house._width * scale));
-        house._dimensionsComputed = true;
-        return house;
     }
 
     [HarmonyPatch(typeof(PayableUpgrade), nameof(PayableUpgrade.Awake))]

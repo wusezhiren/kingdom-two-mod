@@ -13,9 +13,6 @@ namespace KingdomThreeIslands.Patches;
 internal static class ArtifactPatches
 {
     private static readonly ItemType[] ClassicItems = { ItemType.ThorItem, ItemType.HeimdalItem, ItemType.HelItem };
-    private static readonly Dictionary<ItemType, LevelBlock> RewardTemplates = new();
-    private static LevelBlock? _shopTemplate;
-    private static GameObject? _templateContainer;
 
     private static ArtifactRosterModel? ClassicRoster => CampaignPatches.IsClassicBiomeActive() &&
         RuntimeServices.Campaign is { IsClassicCampaign: true } campaign ? campaign.Artifacts : null;
@@ -235,9 +232,10 @@ internal static class ArtifactPatches
 
     private static BiomeData? FindNorseBiome()
     {
-        var all = BiomeHolder.inst.biomeData;
+        var holder = BiomeHolder.inst;
+        var all = InteropAccessor.IsAlive(holder) ? holder!.biomeData : null;
         var index = BiomeHolder.NorselandsBiomeIndex;
-        return InteropAccessor.IsAlive(all) && index >= 0 && index < all.Length ? all[index] : null;
+        return InteropAccessor.IsAlive(all) && index >= 0 && index < all!.Length ? all[index] : null;
     }
 
     private static ItemOfPower? FindArtifactPrefab(ItemType type)
@@ -248,9 +246,29 @@ internal static class ArtifactPatches
         if (InteropAccessor.IsAlive(items))
         {
             foreach (var item in items!)
-                if (IsPrefab(item) && item.itemType == type) return item;
+                if (ClassicBlockInjector.IsTemplateSource(item) && item.itemType == type) return item;
         }
-        return Resources.FindObjectsOfTypeAll<ItemOfPower>().FirstOrDefault(item => IsPrefab(item) && item.itemType == type);
+        var loaded = Resources.FindObjectsOfTypeAll<ItemOfPower>()
+            .FirstOrDefault(item => ClassicBlockInjector.IsTemplateSource(item) && item.itemType == type);
+        if (InteropAccessor.IsAlive(loaded)) return loaded;
+        var path = type switch
+        {
+            ItemType.ThorItem => "Prefabs/ItemsOfPower/ThorItem",
+            ItemType.HeimdalItem => "Prefabs/ItemsOfPower/HeimdalItem",
+            ItemType.HelItem => "Prefabs/ItemsOfPower/HelsHead",
+            _ => null
+        };
+        if (path is null) return null;
+        var prefab = ClassicBlockInjector.LoadResource(path);
+        var target = InteropAccessor.IsAlive(prefab) ? prefab!.GetComponentInChildren<ItemOfPower>(true) : null;
+        return ClassicBlockInjector.IsTemplateSource(target) && target!.itemType == type ? target : null;
+    }
+
+    internal static bool IsArtifactUnlocked(ItemType type)
+    {
+        var save = CampaignSaveData.current;
+        return InteropAccessor.IsAlive(save) && InteropAccessor.IsAlive(save.itemOfPowerStatuses) &&
+            (int)type < save.itemOfPowerStatuses.Length && save.GetRulerItemStatus(type).lockState == Player.LockState.Unlocked;
     }
 
     private static void RestoreProgress(ArtifactRosterModel roster)
@@ -347,176 +365,13 @@ internal static class ArtifactPatches
         [HarmonyPriority(Priority.Last)]
         private static void Postfix(LevelLayout __instance, LevelConfig __0)
         {
-            if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance) ||
-                !InteropAccessor.IsAlive(__0) || !InteropAccessor.IsAlive(__instance.layout)) return;
-            var type = ArtifactRosterModel.GetClassicIslandArtifact(SteedPoolLayoutPatch.ResolveIslandIndex(__0) + 1);
-            if (type == ItemType.None) return;
-
-            var reward = GetTemplate(type);
-            var shop = GetTemplate(ItemType.None);
-            // 地块列表可能来自生态资源，副本仅供当前布局使用。
-            var blocks = new Il2CppSystem.Collections.Generic.List<LevelBlock>();
-            if (InteropAccessor.IsAlive(__instance.blocks))
-                foreach (var block in __instance.blocks) blocks.Add(block);
-
-            AddPlacement(reward, type, LevelBlockSide.Right);
-            AddPlacement(shop, ItemType.None, LevelBlockSide.Left);
-            __instance.blocks = blocks;
-
-            void AddPlacement(LevelBlock? template, ItemType match, LevelBlockSide preferred)
-            {
-                if (!InteropAccessor.IsAlive(template)) return;
-                if (!Enumerable.Range(0, blocks.Count).Any(i => InteropAccessor.SameNativeObject(blocks[i], template)))
-                    blocks.Add(template!);
-                foreach (var placed in __instance.layout)
-                {
-                    if (InteropAccessor.IsAlive(placed) && InteropAccessor.IsAlive(placed.block) && FindTarget(placed.block, match) is not null)
-                        return;
-                }
-                var other = preferred == LevelBlockSide.Left ? LevelBlockSide.Right : LevelBlockSide.Left;
-                if (!TryPlace(preferred) && !TryPlace(other))
-                    RuntimeServices.Log?.LogWarning($"Could not place the classic artifact block for {match} on either side.");
-
-                bool TryPlace(LevelBlockSide side)
-                {
-                    var count = __instance.layout.Count;
-                    try
-                    {
-                        __instance.AddBlock(__0, template, false, new Il2CppSystem.Nullable<LevelBlockSide>(side));
-                    }
-                    catch (Exception exception)
-                    {
-                        RuntimeServices.Interop?.WarnOnce("LevelLayout.AddBlock." + match, exception.Message);
-                    }
-                    return __instance.layout.Count > count;
-                }
-            }
+            if (!ClassicBlockInjector.TryGetGenerationIsland(__instance, __0, out var island)) return;
+            ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockInjector.ArtifactForIsland(island),
+                LevelBlockSide.Right);
+            ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.ChangeItemOfPowerShop,
+                LevelBlockSide.Left);
         }
     }
-
-    private static LevelBlock? GetTemplate(ItemType item)
-    {
-        var isShop = item == ItemType.None;
-        var cached = isShop ? _shopTemplate : RewardTemplates.GetValueOrDefault(item);
-        if (InteropAccessor.IsAlive(cached)) return cached;
-
-        var original = FindOriginal(item);
-        if (!IsPrefab(original))
-        {
-            RuntimeServices.Interop?.WarnOnce("ArtifactBlock." + item, "No original artifact block or shop prefab was found.");
-            return null;
-        }
-
-        if (!InteropAccessor.IsAlive(_templateContainer))
-        {
-            _templateContainer = new GameObject("KingdomThreeIslandsArtifactTemplates");
-            _templateContainer.hideFlags = HideFlags.HideInHierarchy;
-            _templateContainer.SetActive(false);
-            UnityEngine.Object.DontDestroyOnLoad(_templateContainer);
-        }
-
-        var sourceBlock = original!.GetComponentInParent<LevelBlock>(true);
-        var clone = UnityEngine.Object.Instantiate(IsPrefab(sourceBlock) ? sourceBlock.gameObject : original.gameObject,
-            _templateContainer!.transform, false);
-        var block = clone.GetComponent<LevelBlock>();
-        if (!InteropAccessor.IsAlive(block))
-        {
-            var wrapper = new GameObject(clone.name + "Block");
-            wrapper.transform.SetParent(_templateContainer.transform, false);
-            clone.transform.SetParent(wrapper.transform, false);
-            clone.transform.localPosition = Vector3.zero;
-            block = wrapper.AddComponent<LevelBlock>();
-            block.groupOne = LevelBlockGroup.Statues;
-        }
-
-        clone.SetActive(true);
-        if (isShop) ClassicVfxPoolHelper.PrewarmStatue(block);
-        block.ComputeDimensions();
-        const float scale = 0.8f;
-        var visuals = new List<Transform>();
-        foreach (var renderer in clone.GetComponentsInChildren<Renderer>(true))
-        {
-            if (!InteropAccessor.IsAlive(renderer) || InteropAccessor.SameNativeObject(renderer.transform, block.transform) ||
-                renderer.transform.childCount != 0 || InteropAccessor.IsAlive(renderer.GetComponent<Collider2D>()) ||
-                InteropAccessor.IsAlive(renderer.GetComponent<Collider>()) || InteropAccessor.IsAlive(renderer.GetComponent<Payable>()) ||
-                visuals.Any(other => InteropAccessor.SameNativeObject(other, renderer.transform))) continue;
-            visuals.Add(renderer.transform);
-            renderer.transform.localScale = Vector3.Scale(renderer.transform.localScale, new Vector3(scale, scale, 1f));
-        }
-        block._left *= scale;
-        block._right *= scale;
-        block._width = Mathf.Max(2, Mathf.RoundToInt(block._width * scale));
-        block._dimensionsComputed = true;
-
-        if (isShop) _shopTemplate = block;
-        else RewardTemplates[item] = block;
-        return block;
-    }
-
-    private static Component? FindOriginal(ItemType item)
-    {
-        var biome = FindNorseBiome();
-        var groups = new HashSet<LevelBlockGroup>();
-        if (InteropAccessor.IsAlive(biome) && InteropAccessor.IsAlive(biome!.levelConfigs))
-        {
-            foreach (var config in biome.levelConfigs)
-            {
-                if (!InteropAccessor.IsAlive(config) || !InteropAccessor.IsAlive(config.groupCounts)) continue;
-                foreach (var count in config.groupCounts)
-                    if (InteropAccessor.IsAlive(count) && count.count.max > 0) groups.Add(count.group);
-            }
-        }
-
-        var blocks = Resources.FindObjectsOfTypeAll<LevelBlock>().Where(IsPrefab).ToArray();
-        var candidates = blocks.Where(block =>
-            groups.Contains(block.groupOne) || groups.Contains(block.groupTwo) || groups.Contains(block.groupThree)).ToArray();
-        var target = candidates.Select(block => FindTarget(block, item, includePuzzle: false)).FirstOrDefault(IsPrefab) ??
-            candidates.Select(block => FindTarget(block, item)).FirstOrDefault(IsPrefab);
-        if (IsPrefab(target)) return target;
-
-        if (item == ItemType.None)
-        {
-            var assets = InteropAccessor.IsAlive(biome) ? biome!.biomeSpecificAssets : null;
-            if (InteropAccessor.IsAlive(assets))
-            {
-                if (InteropAccessor.IsAlive(assets!.uniqueShopPrefabs))
-                    foreach (var shop in assets.uniqueShopPrefabs)
-                        if (IsPrefab(shop) && FindTarget(shop, item) is { } match) return match;
-                if (InteropAccessor.IsAlive(assets.uniquePrefabMasterCopies))
-                    foreach (var copy in assets.uniquePrefabMasterCopies)
-                        if (IsPrefab(copy) && FindTarget(copy, item) is { } match) return match;
-            }
-            return blocks.Select(block => FindTarget(block, item)).FirstOrDefault(IsPrefab) ??
-                Resources.FindObjectsOfTypeAll<ChangeItemOfPowerShop>().FirstOrDefault(IsPrefab);
-        }
-        return blocks.Select(block => FindTarget(block, item, includePuzzle: false)).FirstOrDefault(IsPrefab) ??
-            blocks.Select(block => FindTarget(block, item)).FirstOrDefault(IsPrefab) ??
-            Resources.FindObjectsOfTypeAll<ItemOfPowerReward>().FirstOrDefault(reward => IsPrefab(reward) && reward._rewardType == item);
-    }
-
-    private static Component? FindTarget(Component root, ItemType item, bool includePuzzle = true)
-    {
-        if (item == ItemType.None)
-        {
-            var shop = root.GetComponentInChildren<ChangeItemOfPowerShop>(true);
-            return InteropAccessor.IsAlive(shop) ? shop : null;
-        }
-        foreach (var reward in root.GetComponentsInChildren<ItemOfPowerReward>(true))
-            if (InteropAccessor.IsAlive(reward) && reward._rewardType == item) return reward;
-        if (!includePuzzle) return null;
-        Component? puzzle = item switch
-        {
-            ItemType.ThorItem => root.GetComponentInChildren<ThorPuzzleHammer>(true),
-            ItemType.HeimdalItem => root.GetComponentInChildren<HeimdallPuzzleHorn>(true),
-            _ => null
-        };
-        if (item == ItemType.ThorItem && !InteropAccessor.IsAlive(puzzle))
-            puzzle = root.GetComponentInChildren<ThorPuzzleController>(true);
-        return InteropAccessor.IsAlive(puzzle) ? puzzle : null;
-    }
-
-    private static bool IsPrefab(Component? component) =>
-        InteropAccessor.IsAlive(component) && !component!.gameObject.scene.IsValid();
 
     /// <summary>经典战役校验君主外观时保留存档中的三种神器。</summary>
     [HarmonyPatch]
