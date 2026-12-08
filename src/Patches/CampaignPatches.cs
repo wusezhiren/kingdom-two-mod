@@ -1,7 +1,9 @@
-using System.Collections;
 using System.Reflection;
 using HarmonyLib;
+using KingdomThreeIslands.Core;
 using KingdomThreeIslands.Models;
+using UnityEngine.SceneManagement;
+using ShopType = PayableShop.ShopType;
 
 namespace KingdomThreeIslands.Patches;
 
@@ -9,6 +11,18 @@ namespace KingdomThreeIslands.Patches;
 [HarmonyPatch]
 internal static class CampaignPatches
 {
+    private static Castle? _cachedCastle;
+    private static int _cachedCastleSceneHandle = -1;
+
+    internal static bool IsClassicBiomeActive()
+    {
+        var holder = BiomeHolder.inst;
+        if (!InteropAccessor.IsAlive(holder)) return false;
+        var index = holder.hostNewBiomeIndex >= 0 ? holder.hostNewBiomeIndex : holder.BiomeIndex;
+        if (index < 0 && CampaignSaveData.current is { } save && InteropAccessor.IsAlive(save)) index = save.BiomeIndex;
+        return index == BiomeHolder.OakAndBirchBiomeIndex;
+    }
+
     /// <summary>定位真实生态加载方法。</summary>
     private static MethodBase? TargetMethod() => AccessTools.Method(typeof(BiomeHolder), nameof(BiomeHolder.LoadBiome), new[] { typeof(int) });
 
@@ -16,108 +30,231 @@ internal static class CampaignPatches
     private static void Prefix(ref int index)
     {
         var configured = Core.RuntimeServices.Config?.PreferredBiomeIndexOverride.Value ?? -1;
-        if (configured >= 0) index = configured;
+        if (configured >= 0 && index == BiomeHolder.OakAndBirchBiomeIndex) index = configured;
     }
 
-    /// <summary>加载后同步实际生态及活动战役的访问岛屿数量。</summary>
-    private static void Postfix(int index)
-    {
-        var campaignModel = Core.RuntimeServices.Campaign;
-        if (campaignModel is null) return;
-        var holder = BiomeHolder.inst;
-        if (!Core.InteropAccessor.IsAlive(holder)) return;
-        var actualBiome = holder.hostNewBiomeIndex >= 0 ? holder.hostNewBiomeIndex : index;
-        var save = FindCampaignSaveData();
-        var islandIndex = ReadIslandIndex(save);
-        if (islandIndex >= 0)
-            campaignModel.Synchronize(save, islandIndex, actualBiome);
-    }
+    /// <summary>加载后同步活动战役的岛屿及生态。</summary>
+    private static void Postfix(int index) => SyncFromActiveSave(index);
 
-    private static CampaignSaveData? FindCampaignSaveData()
+    /// <summary>从活动存档取得当前岛屿、实际加载的生态及已解锁科技。</summary>
+    internal static void SyncFromActiveSave(int fallbackBiomeIndex = -1)
     {
-        var saveType = typeof(CampaignSaveData);
-        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        var campaign = RuntimeServices.Campaign;
+        if (campaign is null) return;
+        var save = CampaignSaveData.current;
+        if (!InteropAccessor.IsAlive(save))
         {
-            Type[] types;
-            try { types = assembly.GetTypes(); }
-            catch (ReflectionTypeLoadException exception) { types = exception.Types.Where(type => type is not null).Cast<Type>().ToArray(); }
-            catch { continue; }
-            foreach (var type in types)
+            if (campaign.IsSynchronized || campaign.IsClassicCampaign)
             {
-                foreach (var field in AccessTools.GetDeclaredFields(type).Where(field => !field.IsStatic && saveType.IsAssignableFrom(field.FieldType)))
-                {
-                    foreach (var component in UnityEngine.Object.FindObjectsOfType<UnityEngine.Component>().Where(type.IsInstanceOfType))
-                    {
-                        if (!Core.InteropAccessor.IsAlive(component)) continue;
-                        try
-                        {
-                            if (field.GetValue(component) is CampaignSaveData save && Core.InteropAccessor.IsAlive(save)) return save;
-                        }
-                        catch { }
-                    }
-                }
-                foreach (var field in AccessTools.GetDeclaredFields(type).Where(field => field.IsStatic && saveType.IsAssignableFrom(field.FieldType)))
-                {
-                    try
-                    {
-                        if (field.GetValue(null) is CampaignSaveData save && Core.InteropAccessor.IsAlive(save)) return save;
-                    }
-                    catch { }
-                }
+                RuntimeServices.EnemyScaling?.ClearForIslandChange();
+                campaign.Synchronize(null, 0, fallbackBiomeIndex);
             }
+            return;
+        }
+
+        var islandIndex = save.CurrentLand;
+        if (islandIndex < 0) islandIndex = save.currentLand;
+        islandIndex = Math.Max(0, islandIndex);
+        var furthestIsland = Math.Max(islandIndex, save.FurthestUnlockedLand);
+        var biomeIndex = -1;
+        var holder = BiomeHolder.inst;
+        if (InteropAccessor.IsAlive(holder))
+        {
+            biomeIndex = holder.hostNewBiomeIndex;
+            if (biomeIndex < 0) biomeIndex = holder.BiomeIndex;
+        }
+        if (biomeIndex < 0) biomeIndex = save.BiomeIndex;
+        if (biomeIndex < 0) biomeIndex = fallbackBiomeIndex;
+
+        var isClassic = InteropAccessor.IsAlive(holder) && biomeIndex == BiomeHolder.OakAndBirchBiomeIndex;
+        if (isClassic)
+        {
+            var visitedIslands = save.visitedIslands;
+            if (InteropAccessor.IsAlive(visitedIslands))
+            {
+                for (var i = 0; i < visitedIslands.Count && furthestIsland < CampaignIslandModel.MaxIslandCount - 1; i++)
+                    furthestIsland = Math.Max(furthestIsland, visitedIslands[i]);
+            }
+            islandIndex = Math.Clamp(islandIndex, 0, CampaignIslandModel.MaxIslandCount - 1);
+            furthestIsland = Math.Clamp(furthestIsland, 0, CampaignIslandModel.MaxIslandCount - 1);
+        }
+
+        if (campaign.CurrentIslandIndex != islandIndex || campaign.IsClassicCampaign != isClassic)
+            RuntimeServices.EnemyScaling?.ClearForIslandChange();
+        var techAge = (TechAgeLevel)save.FurthestUnlockedTech;
+        campaign.Synchronize(save, islandIndex, biomeIndex, techAge, furthestIsland, isClassic);
+    }
+
+    /// <summary>在原生建筑调度及升级检查前同步主城规则。</summary>
+    internal static void ApplyCastleRules(Castle? castle)
+    {
+        if (!InteropAccessor.IsAlive(castle)) return;
+        RegisterActiveCastle(castle!);
+        SyncFromActiveSave();
+        var campaign = RuntimeServices.Campaign;
+        if (campaign is null) return;
+
+        var level = (int)castle!.level;
+        campaign.SetCastleLevel(level);
+        if (!campaign.IsClassicCampaign) return;
+        castle.noWorkshop = !campaign.CanUnlockStoneTierShops(level);
+
+        var upgrade = castle._payableUpgrade;
+        if (level < 4 || campaign.CanUpgradeCastleFrom(level) || !InteropAccessor.IsAlive(upgrade)) return;
+        upgrade.requiresStoneTech = true;
+        if (level >= 6) upgrade.requiresIronTech = true;
+    }
+
+    internal static void RegisterActiveCastle(Castle castle)
+    {
+        _cachedCastle = castle;
+        _cachedCastleSceneHandle = castle.gameObject.scene.handle;
+    }
+
+    internal static Castle? FindActiveCastle(bool allowScan = true)
+    {
+        var activeSceneHandle = SceneManager.GetActiveScene().handle;
+        if (_cachedCastleSceneHandle == activeSceneHandle && InteropAccessor.IsAlive(_cachedCastle))
+            return _cachedCastle;
+        if (!allowScan) return null;
+
+        var castles = UnityEngine.Object.FindObjectsOfType<Castle>();
+        for (var i = 0; i < castles.Length; i++)
+        {
+            var castle = castles[i];
+            if (!InteropAccessor.IsAlive(castle) || castle.gameObject.scene.handle != activeSceneHandle) continue;
+            RegisterActiveCastle(castle);
+            return castle;
         }
         return null;
     }
-
-    private static int ReadIslandIndex(CampaignSaveData? save)
-    {
-        if (!Core.InteropAccessor.IsAlive(save)) return -1;
-        var interop = Core.RuntimeServices.Interop;
-        if (interop is null) return -1;
-        var visits = interop.Read<object?>(save, "visitedIslands", null);
-        if (visits is null) return -1;
-        var count = CountItems(visits, interop);
-        return count <= 0 ? 0 : Math.Clamp(count - 1, 0, CampaignIslandModel.MaxIslandCount - 1);
-    }
-
-    private static int CountItems(object? value, Core.InteropAccessor interop)
-    {
-        if (!Core.InteropAccessor.IsAlive(value)) return 0;
-        var count = interop.Read(value, "Count", -1);
-        if (count >= 0) return count;
-        var length = interop.Read(value, "Length", -1);
-        if (length >= 0) return length;
-        if (value is not IEnumerable items) return 0;
-        var itemCount = 0;
-        foreach (var item in items)
-            if (item is not null) itemCount++;
-        return itemCount;
-    }
 }
 
-/// <summary>在第三岛城堡初始化和追平等级后解除工坊禁用。</summary>
-[HarmonyPatch(typeof(Castle))]
-internal static class CastleThirdIslandPatch
+/// <summary>在存档应用到场景后同步岛屿及生态。</summary>
+[HarmonyPatch(typeof(CampaignSaveData), nameof(CampaignSaveData.ApplyToScene))]
+internal static class CampaignSaveApplyPatch
 {
-    /// <summary>获取城堡初始化方法。</summary>
-    private static MethodBase? TargetMethod() => AccessTools.Method(typeof(Castle), "Awake");
-
-    /// <summary>第三岛允许顶层工坊。</summary>
-    private static void Postfix(Castle __instance)
+    private static void Postfix()
     {
-        if (Core.InteropAccessor.IsAlive(__instance) && Core.RuntimeServices.Campaign?.IsTopTierWorkshopUnlocked == true)
-            __instance.noWorkshop = false;
+        CampaignPatches.SyncFromActiveSave();
+        if (InteropAccessor.IsAlive(CampaignSaveData.current))
+            RuntimeServices.MarkGameplayScene(SceneManager.GetActiveScene().handle);
     }
 }
 
-/// <summary>在第三岛城堡追平等级后解除工坊禁用。</summary>
-[HarmonyPatch(typeof(Castle), nameof(Castle.CatchupToLevel))]
+/// <summary>在主城初始化后同步主城规则。</summary>
+[HarmonyPatch(typeof(Castle), "Awake")]
+internal static class CastleAwakePatch
+{
+    private static void Postfix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
+}
+
+/// <summary>在主城追平等级前应用规则，并在完成后校准。</summary>
+[HarmonyPatch(typeof(Castle), nameof(Castle.CatchupToLevel), typeof(bool))]
 internal static class CastleCatchupPatch
 {
-    /// <summary>第三岛允许城堡追平后开放工坊。</summary>
-    private static void Postfix(Castle __instance, bool includePrevious)
+    private static void Prefix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
+
+    private static void Postfix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
+}
+
+/// <summary>在主城重新入队建筑前同步解锁状态。</summary>
+[HarmonyPatch(typeof(Castle), nameof(Castle.ReQueueAllBuildings))]
+internal static class CastleReQueueBuildingsPatch
+{
+    private static void Prefix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
+}
+
+/// <summary>在高级兵种屋入队和落地时执行石器时代解锁规则。</summary>
+[HarmonyPatch(typeof(ShopPlanner))]
+internal static class ShopPlannerGatePatch
+{
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(ShopPlanner.QueueNewShopForPlacement), typeof(ShopType), typeof(Il2CppSystem.Nullable<Side>))]
+    private static bool QueueNewShopForPlacementPrefix(ShopType __0) => CanPlaceShop(__0);
+
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(ShopPlanner.AttemptPlaceShop), typeof(ShopType), typeof(Il2CppSystem.Nullable<Side>), typeof(bool), typeof(int))]
+    private static bool AttemptPlaceShopPrefix(ShopType __0) => CanPlaceShop(__0);
+
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(ShopPlanner.GetTechAgeForShop), typeof(ShopType))]
+    private static void GetTechAgeForShopPostfix(ShopType __0, ref TechnologyAge __result)
     {
-        if (Core.InteropAccessor.IsAlive(__instance) && Core.RuntimeServices.Campaign?.IsTopTierWorkshopUnlocked == true)
-            __instance.noWorkshop = false;
+        if (RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
+        if (__result < TechnologyAge.Stone && IsStoneTierShop(__0, CampaignPatches.FindActiveCastle()))
+            __result = TechnologyAge.Stone;
+    }
+
+    private static bool CanPlaceShop(ShopType shopType)
+    {
+        CampaignPatches.SyncFromActiveSave();
+        var campaign = RuntimeServices.Campaign;
+        if (campaign is not { IsClassicCampaign: true }) return true;
+
+        var castle = CampaignPatches.FindActiveCastle();
+        return !IsStoneTierShop(shopType, castle) || campaign.CanUnlockStoneTierShops((int?)castle?.level ?? campaign.CurrentCastleLevel);
+    }
+
+    private static bool IsStoneTierShop(ShopType shopType, Castle? activeCastle)
+    {
+        if (shopType is ShopType.Bow or ShopType.Hammer or ShopType.Scythe or ShopType.Forge) return false;
+        if (shopType is ShopType.WorkshopLeft or ShopType.WorkshopRight or ShopType.PikeLeft or ShopType.PikeRight
+            or ShopType.Pike_OLDHANDLE or ShopType.NinjaLeft or ShopType.NinjaRight) return true;
+
+        if (!InteropAccessor.IsAlive(activeCastle)) return false;
+        var optionalShopType = activeCastle!.optionalShopType;
+        return PayableSidedShop.GetSidedShopType(optionalShopType, Side.Left) == shopType ||
+            PayableSidedShop.GetSidedShopType(optionalShopType, Side.Right) == shopType;
+    }
+}
+
+/// <summary>只对主城自身的付费升级执行等级上限。</summary>
+[HarmonyPatch(typeof(PayableUpgrade))]
+internal static class CastleUpgradeCapPatch
+{
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(PayableUpgrade.IsLocked))]
+    private static void IsLockedPostfix(PayableUpgrade __instance, ref bool __result)
+    {
+        if (!__result && IsCastleUpgradeCapped(__instance)) __result = true;
+    }
+
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(PayableUpgrade.CanPay), typeof(Player))]
+    private static void CanPayPostfix(PayableUpgrade __instance, ref bool __result)
+    {
+        if (__result && IsCastleUpgradeCapped(__instance)) __result = false;
+    }
+
+    private static bool IsCastleUpgradeCapped(PayableUpgrade upgrade)
+    {
+        var campaign = RuntimeServices.Campaign;
+        if (campaign is not { IsClassicCampaign: true } || !IsControlledCastleUpgrade(upgrade, out var castle)) return false;
+
+        CampaignPatches.SyncFromActiveSave();
+        return campaign.IsClassicCampaign && !campaign.CanUpgradeCastleFrom((int)castle!.level);
+    }
+
+    private static bool IsControlledCastleUpgrade(PayableUpgrade? upgrade, out Castle? castle)
+    {
+        castle = null;
+        if (!InteropAccessor.IsAlive(upgrade)) return false;
+
+        var activeCastle = CampaignPatches.FindActiveCastle(allowScan: false);
+        if (InteropAccessor.IsAlive(activeCastle))
+        {
+            if (!InteropAccessor.SameNativeObject(activeCastle!._payableUpgrade, upgrade)) return false;
+            castle = activeCastle;
+            return true;
+        }
+
+        // 父级主城也可能包含其他付费升级，因此仍需核对主城自身的升级组件。
+        var parent = upgrade!.GetComponentInParent<Castle>();
+        if (!InteropAccessor.IsAlive(parent) || !InteropAccessor.SameNativeObject(parent._payableUpgrade, upgrade)) return false;
+
+        CampaignPatches.RegisterActiveCastle(parent);
+        castle = parent;
+        return true;
     }
 }

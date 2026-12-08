@@ -53,10 +53,10 @@
 
 | 步骤 | 单点任务 | 核心范围 | 验收标准 |
 | :--- | :--- | :--- | :--- |
-| **Step 2.1** | 实机运行时校准 | 读取 `BepInEx/LogOutput.log`，核对并修正 `Damageable` 血量字段、`EnemyManagerData`/`DirectorData` 血月回写、坐骑耐力与 POI 计数 | 日志无候选成员探测失败告警；HUD 数值与游戏实际状态一致 |
-| **Step 2.2** | 主城 0~7 级与解锁校验 | 确认 4 级市政厅无投石车仅解锁银行家；5 级石制要塞解锁投石车工坊、长矛手与狂战士药水屋 | 4 级与 5 级建筑/兵种解锁严格符合需求规格 |
-| **Step 2.3** | 2 岛多坐骑集中投放 | 在保持原版程序化随机地形与点位顺序前提下，控制 2 岛坐骑刷新池 | 2 岛可集中刷出多坐骑，1/3 岛保持原定生态规则 |
-| **Step 2.4** | 3 位君主能力与切换（Q 槽位） | 实现 3 位可切换君主的专属主动/被动能力及 Q 键冷却联动 | Q 键触发、冷却计时与 HUD 展示正常 |
+| **Step 2.1** | 实机运行时校准 | 日历、经济、人口、坐骑、POI 与原生技能槽遥测适用于全地图。敌怪血量倍率和血月回写仅用于经典战役 | 核对 HUD 数值、经典战役的血月与敌怪血量，以及 DLC 的原版调度 |
+| **Step 2.2** | 主城 0~7 级与解锁校验 | 主城升级上限、工坊与高级兵种屋门槛仅用于经典战役。HUD 在全地图读取科技进度 | 核对经典战役 4/5 级解锁、6→7 级升级及 DLC 原版门槛 |
+| **Step 2.3** | 2 岛多坐骑集中投放 | 经典 1 岛限制为基础战马，经典 2 岛复用原版点位并补齐至 4 种特色坐骑。经典 3 岛及 DLC 沿用原版生成 | 核对经典 1/2/3 岛与 DLC 的坐骑点位及实际生成结果 |
+| **Step 2.4** | 3 位君主能力与切换（Q 槽位） | 经典战役由 Miriam 开局，第 2、3 岛分别使用原版雕像解救 Gebel、Zangetsu，并通过原版商店支付金币切换。地块以 0.8× 收窄，Q 槽读取原生冷却 | 核对解救、金币扣除、读档、技能绑定，以及 DLC 原版君主与商店 |
 | **Step 2.5** | 坐骑与神器能力接入（W / E 槽位） | 接入坐骑专属能力（W 槽位）与 3 种神器能力（E 槽位） | W / E 槽位独立冷却、触发与 HUD 展示正常 |
 | **Step 2.6** | 狂战士强化与全怪物池梯度 | 完善北欧狂战士逻辑与 1/2/3 岛全怪物池刷怪梯度、拆门反扑血月联动 | 三岛怪物梯度、拆门血月与狂战士行为符合预期 |
 
@@ -73,7 +73,7 @@ dotnet build KingdomThreeIslands.csproj -c Release --no-restore
 
 ### 2. 部署到游戏目录
 将编译产物复制到游戏根目录下的 `BepInEx/plugins/`：
-- **本机 Linux Steam 路径**：`/home/yjh/.steam/steam/steamapps/common/Kingdom Two Crowns/BepInEx/plugins/KingdomThreeIslands.dll`
+- **本机 Linux Steam 路径**：`~/.steam/steam/steamapps/common/Kingdom Two Crowns/BepInEx/plugins/KingdomThreeIslands.dll`
 - **Windows Steam 通用路径**：`<SteamLibrary>\steamapps\common\Kingdom Two Crowns\BepInEx\plugins\KingdomThreeIslands.dll`
 
 ### 3. Linux 虚拟机调试启动选项（参考）
@@ -83,8 +83,135 @@ WINEDLLOVERRIDES="winhttp=n,b" LIBGL_ALWAYS_SOFTWARE=1 PROTON_USE_WINED3D=1 %com
 ```
 （注：纯 CPU 软渲染仅用于功能与日志验证，真实帧率请以物理机显卡或 Windows 实机为准。）
 
+若软渲染卡顿，推荐使用 1280×720 窗口以降低像素填充负载。
+
+```text
+WINEDLLOVERRIDES="winhttp=n,b" LIBGL_ALWAYS_SOFTWARE=1 PROTON_USE_WINED3D=1 %command% -force-d3d11 -screen-fullscreen 0 -screen-width 1280 -screen-height 720
+```
+
 ### 4. 日志排查
 启动后优先检查 `BepInEx/LogOutput.log`，重点关注：
 - `KingdomThreeIslands` 加载与 Harmony Patch 挂载是否成功；
 - `InteropAccessor` 是否输出候选成员未命中的警告；
 - 是否存在未捕获异常导致游戏逻辑中断。
+
+---
+
+## 五、开发日志：环境搭建与首次实机运行问题记录
+
+> 实测日期：2026-12-08
+
+### 1. 缺少 .NET SDK 与 BepInEx 6 (IL2CPP) 运行环境
+- **现象**：初始环境找不到 `dotnet` 命令，游戏目录（`Kingdom Two Crowns/`）仅含原版文件，缺少 `BepInEx/core/`、`BepInEx/interop/`、`BepInEx/plugins/` 与 `BepInEx/LogOutput.log`。
+- **根因**：开发环境尚未安装 .NET SDK，游戏目录尚未部署 BepInEx。
+- **解决**：通过 `dotnet-install.sh` 将 .NET SDK `6.0.428` 和 `9.0.321` 安装到 `~/.dotnet`，并在 `~/.bashrc` 中将 `~/.dotnet` 加入 `PATH`。前者用于编译目标为 `net6.0` 的 Mod，后者用于编译 Cpp2IL 补丁源码。将 `BepInEx-Unity.IL2CPP-win-x64-6.0.0-be.793+dbc82f0` 安装至游戏根目录。
+
+### 2. Unity 6000.3.8f1（IL2CPP Metadata v39）下 BepInEx 内置 Cpp2IL 空指针崩溃
+- **现象**：首次启动游戏时生成 `interop` 失败（`Interop DLL count: 0`），IL2CPP Chainloader 无法加载插件。`BepInEx/LogOutput.log` 中的报错如下。
+
+```text
+Failed to process type AndroidManager+<_InitiateSignIn>d__21_Server (module Haglet-Assembly-CSharp-02.dll, declaring type ) ... NullReferenceException at LibCpp2IL.Metadata.Il2CppPropertyDefinition.get_RawPropertyType()
+```
+
+- **根因**：游戏升级至 Unity `6000.3.8f1`（Metadata v39）后，部分编译器生成的状态机类型包含缺少有效 getter 返回类型或 setter 参数的属性定义。`SamboyCoding/Cpp2IL` 的 `558ddd9` 提交缺少相应的空值防护（Issue #471）。
+- **解决**：拉取 Cpp2IL 的 `558ddd9` 提交并应用社区空值检查补丁，为 `Il2CppPropertyDefinition.RawPropertyType` 增加空值检查，并在 `AsmResolverAssemblyPopulator` 中跳过空属性定义以及针对空 `AsmResolverProperty` 的自定义属性复制。使用 .NET 9.0 SDK 编译目标为 `net6.0` 的 `Cpp2IL.Core.dll` 与 `LibCpp2IL.dll`，备份 `BepInEx/core/` 中的原文件后替换。重新启动后成功生成 **139 个** `BepInEx/interop/*.dll`，包含 `Assembly-CSharp.dll` 等。
+
+### 3. Linux + Proton 环境下 Steam 启动阻塞与直接调用 Proton 的问题
+- **现象与原因**：
+  - 脱离 Steam 包装器在后台直接调用 `proton waitforexitandrun` 时，出现 `SteamAPI [API loaded no]`，游戏无法正常完成运行。
+  - 通过 Steam 启动时，`console_log.txt` 显示着色器缓存校验可能在 `CheckShaderDepotManifest` 阶段耗时 3 分多钟。此时 Steam 尚未启动 `iscriptevaluator.exe` 和游戏进程，界面看起来像是无响应。
+  - 从命令行触发启动时，在旧游戏进程刚退出的情况下，实测 `steam steam://rungameid/701160` 比 `steam -applaunch 701160` 更可靠。
+- **建议**：Linux 虚拟机或软件渲染环境继续使用本节下方的 Steam 启动参数。点击启动后若迟迟未弹窗，先检查 `~/.steam/steam/logs/console_log.txt` 是否停留在 `CheckShaderDepotManifest`，必要时可在 Steam 设置中关闭着色器预缓存以缩短等待。
+
+```text
+WINEDLLOVERRIDES="winhttp=n,b" LIBGL_ALWAYS_SOFTWARE=1 PROTON_USE_WINED3D=1 %command% -force-d3d11
+```
+
+### 4. 首次编译与实机加载验证（Milestone 1 基线闭环）
+- **编译结果**：执行 `dotnet build KingdomThreeIslands.csproj -c Release` 编译通过（0 Error），产物为 `bin/Release/net6.0/KingdomThreeIslands.dll`。
+- **实机加载结果**：将产物部署至 `BepInEx/plugins/KingdomThreeIslands.dll` 后，通过 Steam 启动游戏，`BepInEx/LogOutput.log` 正常输出以下日志。
+
+```text
+Loading [KingdomThreeIslands 0.1.0]
+Registered mono type KingdomThreeIslands.Core.ModRuntimeHost in il2cpp domain
+KingdomThreeIslands runtime initialized.
+Chainloader startup complete
+```
+
+- The initial run verified game startup and mod loading. Section 6 records the follow-up member binding calibration.
+
+### 5. D3D11 error `80004005` after removing `LIBGL_ALWAYS_SOFTWARE=1`
+
+- With VMware SVGA 3D at Feature Level 11.1, Proton and WineD3D running with `-force-d3d11` logged `d3d11: failed to create device and context (80004005)` and `InitializeEngineGraphics failed` in `Player.log` after `LIBGL_ALWAYS_SOFTWARE=1` was removed.
+- This VMware Linux VM requires `LIBGL_ALWAYS_SOFTWARE=1`. Use the 1280×720 windowed launch options in Section 4 to reduce pixel fill load and mitigate stutter during software rendering.
+
+### 6. Step 2.1 runtime member binding calibration (Neon diagnosis and Codex fixes)
+
+Neon traced eight HarmonyX warnings in the initial `BepInEx/LogOutput.log` to member lookup assumptions. IL2CPP Interop exposes native fields as CLR properties, and the mount's rider is exposed as `Steed.Rider`.
+
+- `InteropAccessor` resolves properties first and caches missing members silently. `SameNativeObject` compares native identities, and `GetNativeTypeName` reads the IL2CPP class name.
+- `EnemyHealthPatches` scales the initial and current hit points through the generated `Damageable` properties.
+- `BloodMoonPatches` reads the day and season from `Director`, writes back to `EnemyManager`, and hooks `Portal.HandleOnDeath` and `EnemyManager.PortalDestroyed`.
+- `CampaignPatches` synchronizes `CampaignSaveData.current` and `CurrentLand` after save application and clears the enemy scaling cache on island changes.
+- `AbilityPatches` binds `RulerAbility` and `SteedAbility` through IL2CPP casts and typed properties.
+- `HudTelemetryModel` synchronizes save data on entry, reads typed economy and stamina properties, and collects population and non-portal points of interest in one `MonoBehaviour` pass.
+- `AbilitySlotManager` and `CampaignIslandModel` compare native object identities when clearing a slot or synchronizing a save.
+
+The Release build passed with `0 Error(s)`. Deployment and final in-game verification with a loaded campaign save are pending.
+
+### 7. Step 2.1 additional fix: HudOverlayView.Draw Method unstripping failed
+
+- After loading an existing save, all HarmonyX field warnings were gone, but every `OnGUI` frame threw `System.NotSupportedException: Method unstripping failed` in `HudOverlayView.Draw`.
+- Unity 6000.3.8f1 IL2CPP stripped `GUIStyle.set_richText` and `GUI.DrawTexture`. Both methods lack a native `NativeMethodInfoPtr`.
+- The fix removes `richText = false` and `_whiteTexture`. It draws the panel background and cooldown bars with `GUI.Box(Rect, string)`, which has a `NATIVE_PTR`, and `GUI.backgroundColor`. Redeployment and in-game verification are pending.
+
+### 8. Step 2.2: Castle 0~7 progression and Stone/Wood tech gating
+
+- `CampaignSaveData.FurthestUnlockedTech` 提供跨岛共享的科技时代。主城等级在切岛或换档时重置，并从当前主城重新读取。
+- `Castle.noWorkshop` 控制原生投石车工坊，补丁在初始化后、追平等级前后及建筑重新入队前同步。第一岛及木器时代封顶 4 级，其他岛的 5 级主城在解锁石器科技后开放石器商店，6→7 级要求铁器科技。
+- `PayableUpgrade.IsLocked` 与 `CanPay` 对主城自身的升级执行上限，并通过原生科技需求标记提供锁定提示。`ShopPlanner` 同时校验高级商店入队、落地和最低科技要求。`Castle.optionalShopType` 是不分左右的店铺类型，通过 `PayableSidedShop.GetSidedShopType` 匹配原生左右槽位。
+- 长矛手遥测识别原生 `Pikeman` 类名。HUD 在 420×152 面板内展示主城等级和科技时代。
+- `dotnet build KingdomThreeIslands.csproj -c Release --no-restore` 通过，结果为 `0 Error(s)`，有 1 条基线 `MSB3246` 警告。实机验证 pending，覆盖 4 级银行家与工坊门禁、5 级高级兵种屋、6→7 级升级、旧存档建筑队列及 HUD 排版。
+
+### 9. Step 2.3: Island 2 multi-steed concentration pool
+
+- Interop 的全局 `SteedType` 枚举将麋鹿、狮鹫、火蜥蜴、独角兽和战熊分别映射为 `Stag` (5)、`P1Griffin` (1)、`Lizard` (2)、`Unicorn` (6) 和 `Bear` (0)。双人镜像共用一个特色坐骑名额，例如 `P2Stag` 归入 `Stag`，`P2Griffin` 归入 `P1Griffin`。
+- `LevelLayout.Generate(LevelConfig)` 完成后优先通过生态配置识别岛屿，必要时从活动存档同步。1 岛在原坐标替换特色坐骑地块并清除共享池标记，`SteedSpawn.SpawnSteed(Steed)` 以已加载的基础战马预制体兜底。3 岛沿用原版生成。
+- 2 岛保留原有特色坐骑，优先使用普通马的原坐标补齐。额外地块调用 `LevelLayout.AddBlock`，以 `Il2CppSystem.Nullable<LevelBlockSide>` 指定侧向并复用原版点位和间距约束。左右交替尝试，当前侧没有新增地块时改试另一侧。生态候选或可用空间不足时，日志记录最终特色坐骑清单。
+- `dotnet build KingdomThreeIslands.csproj -c Release --no-restore` 通过，结果为 `0 Error(s)`，有 1 条基线 `MSB3246` 警告。1/2/3 岛实机跑图验收均为 pending。
+
+### 10. Framerate optimization: eliminate MonoBehaviour scene scans and add tiered telemetry caching
+
+- 基于 17:08 实机 `LogOutput.log`、`Player.log` 与 `HudTelemetryModel` 排查，卡顿来自旧 DLL 每帧 `OnGUI` 异常刷屏、全场景 `FindObjectsOfType<MonoBehaviour>()` 的 4Hz 反射遍历，以及 VMware `LIBGL_ALWAYS_SOFTWARE=1` CPU 软渲染。
+- 本次优化使用强类型 `FindObjectsOfType<T>()` 替代全量 `MonoBehaviour` 扫描，在主菜单和隐藏 HUD 状态短路，并加入基础 0.5s、慢周期 1.5s 分频与场景对象缓存，同时修复 `Worker` 工匠统计。
+- 外部虚拟机软渲染可关闭游戏内垂直同步 VSync、调低画质，并使用 `1280×720` 或更小窗口（如 `960×540`）降低负载。该建议尚待下次实机运行对比验证。
+
+### 11. ShopPlanner Nullable<Side> signature fix and Chinese HUD localization
+
+- 实机 17:50 的 `LogOutput.log` 显示，`ShopPlanner.QueueNewShopForPlacement` 和 `ShopPlanner.AttemptPlaceShop` 的第 2 个参数实际为 `Il2CppSystem.Nullable<Side>`。补丁声明使用 `Side`，Harmony 无法匹配目标方法，导致 `Plugin.Load()` 中止。两个补丁均已改用实际参数类型。
+- HUD 主面板的日历、季节、血月倒计时与警告、经济、人口、坐骑耐力与状态、主城和科技时代均已中文化。技能槽显示中文槽位名、状态和冷却单位，左右 POI 显示中文名称和距离单位。左侧 POI 移至主面板下方，避免遮挡面板文案。
+- HUD 沿用 `GUI.skin.label` 创建标签样式，避免调用缺少 `NATIVE_PTR` 的 `Font` 接口。
+- `dotnet build KingdomThreeIslands.csproj -c Release --no-restore` 编译通过，结果为 `0 Error(s)`，有 1 条基线 `MSB3246` 警告。待实机重启并加载存档，复验插件加载和 HUD 显示。
+
+### 12. HUD visibility deadlock fix and spike elimination
+
+- 18:56 实机截图显示进档后 HUD 和技能槽均未出现。`ResolvePlayer` 和 `ResolveDirector` 依赖由黎明回调 `HandleOnDayStart` 建立的局内标记，导致 HUD 在黎明前无法自行确认局内状态。`!director.playing` 门禁也会阻断绘制，技能槽的进度公式则把就绪状态画成空条。卡顿热点包括付费升级检查频繁调用 `FindObjectsOfType<Castle>()`，以及传送门、人口和 POI 扫描集中在同一帧。
+- `RuntimeServices.cs` 记录局内状态和场景句柄。`BloodMoonPatches.cs` 在黎明回调标记当前场景，`CampaignPatches.cs` 在存档应用后也标记场景，并按场景缓存主城。付费升级检查使用缓存，当前场景缺少缓存时只查询升级组件的父级主城。
+- `HudTelemetryModel.cs` 根据活跃玩家及场景标记、Director 或存档状态判定是否进入局内，玩家和 Director 缺失时按 1 秒间隔重试。遥测默认每 0.5 秒刷新，传送门、人口、POI 与缺失单例分别以 2、2.5、6 和 4 秒为刷新间隔，分帧执行到期扫描。POI 快周期只计算缓存目标的距离和方向，技能快照每 0.1 秒刷新。局内等待及进入诊断在每个场景各输出至多一次。
+- `AbilitySlotManager.cs` 按固定 Q/W/E 顺序填充快照。`HudOverlayView.cs` 过滤 Layout 和输入事件，按就绪进度填充已装备槽，字体回退使用已加载且能显示中文的字体。`HudPresenter.cs` 将样式失败及首次绘制诊断送入插件日志。
+- Release 编译通过，结果为 `0 Error(s)`，有 1 条基线 `MSB3246` 警告。静态校验覆盖日志调用、场景扫描、硬编码路径和差异。待实机重新进档核验 HUD、技能槽、帧时间及 `LogOutput.log`。
+
+### 13. Step 2.4: Three switchable rulers and Q-slot cooldown integration
+
+- Miriam、Gebel、Zangetsu 分别在到达第 1、2、3 岛时解锁。同一存档返航时保留最高岛屿进度。F8 在已解锁君主间循环，切换前结束可取消的原生技能并同步一号玩家外观。
+- Q 默认可用，通过原生角色能力触发或取消技能。模型重建、神龛交易及能力初始化后重新绑定 Q 槽，跨生态读档保留受管理君主的外观。W/E 输入继续由实验开关控制。
+- 生态缺少原生能力时，Miriam 短暂减速附近敌怪，Gebel 短暂提速，Zangetsu 触发瞬发冷却。三者降级冷却分别为 15、18、25 秒。HUD 使用 `Time.time` 计算技能状态，按键成功触发后当帧刷新。
+- `dotnet build KingdomThreeIslands.csproj -c Release --no-restore` 编译通过，结果为 `0 Error(s)`，有 1 条基线 `MSB3246` 警告。三岛解锁及返航、F8 切换、Q 触发与取消、跨生态外观与降级效果、HUD 冷却显示的实机验证为 pending。
+
+### 14. Classic-only rule isolation and vanilla ruler statue injection
+
+- 以当前橡木桦木生态识别经典战役。三岛索引、主城升级与商店门槛、坐骑调整、血月调度和敌怪血量倍率仅用于经典战役。全地图继续采集日历、经济、人口、坐骑、POI 和原生技能冷却，DLC 的 HUD 使用存档岛屿索引。
+- 经典战役只初始化 Miriam 的解锁与开局外观。第 2 岛通过原版雕像解救 Gebel，第 3 岛解救 Zangetsu。金币商店保留三位君主的原版付费切换，进度由原版存档保存。此步骤替代第 13 节记录的 F8 循环、按到岛进度解锁和模拟技能。
+- 从 Dead Lands 岛屿配置对应地块、生态专属预制体或已载入的项目资源查找原版对象。克隆保存于场景间保留的停用容器，缩放和占地目标均为 0.8×，地块宽度取整且至少为 2。解救雕像优先右侧，金币商店优先左侧。使用原版 `LevelLayout.AddBlock` 放置并在首选侧失败时尝试另一侧。
+- 配置中的生态覆盖仅应用于经典战役的加载请求。DLC 沿用原版君主外观、交易、地图与游戏规则。
+- 实机验收待核对经典第 2、3 岛的放置与返航读档、原版解救状态、金币扣除、Q 槽冷却和 DLC 的原版行为。

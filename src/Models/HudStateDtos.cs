@@ -22,8 +22,21 @@ public readonly struct AbilitySlotSnapshot
 
 /// <summary>坐骑耐力显示数据。</summary>
 public readonly struct SteedStaminaViewData { public float Current { get; init; } public float Maximum { get; init; } public bool IsRecovering { get; init; } public bool IsPanting { get; init; } }
-/// <summary>日历及血月显示数据。</summary>
-public readonly struct CalendarBloodMoonViewData { public int TotalDay { get; init; } public int IslandIndex { get; init; } public SeasonType Season { get; init; } public int DaysUntilWinter { get; init; } public int DaysUntilBloodMoon { get; init; } public BloodMoonType Tonight { get; init; } }
+/// <summary>日历、血月及主城进度显示数据。</summary>
+public readonly struct CalendarBloodMoonViewData
+{
+    public CalendarBloodMoonViewData() { }
+
+    public int TotalDay { get; init; }
+    public int IslandIndex { get; init; }
+    public SeasonType Season { get; init; }
+    public int DaysUntilWinter { get; init; }
+    public int DaysUntilBloodMoon { get; init; }
+    public BloodMoonType Tonight { get; init; }
+    public int CastleLevel { get; init; }
+    public string TechAgeLabel { get; init; } = "无";
+    public bool IsWorkshopUnlocked { get; init; }
+}
 /// <summary>经济与人口显示数据。</summary>
 public readonly struct EconomyPopulationViewData { public int Coins { get; init; } public int Gems { get; init; } public int Bank { get; init; } public int EstimatedInterest { get; init; } public int Civilians { get; init; } public int Craftsmen { get; init; } public int Workers { get; init; } public int Archers { get; init; } public int Farmers { get; init; } public int Spearmen { get; init; } public int Berserkers { get; init; } public int Knights { get; init; } }
 /// <summary>点位相对玩家的方位数据。</summary>

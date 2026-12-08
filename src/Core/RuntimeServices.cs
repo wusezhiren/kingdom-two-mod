@@ -15,6 +15,19 @@ public static class RuntimeServices
     public static AbilitySlotManager? Abilities { get; private set; }
     public static InteropAccessor? Interop { get; private set; }
     public static bool IsInGameplay { get; set; }
+    public static int GameplaySceneHandle { get; private set; } = -1;
+
+    public static void MarkGameplayScene(int sceneHandle)
+    {
+        IsInGameplay = true;
+        GameplaySceneHandle = sceneHandle;
+    }
+
+    public static void ResetGameplayState()
+    {
+        IsInGameplay = false;
+        GameplaySceneHandle = -1;
+    }
 
     /// <summary>设置补丁所需的共享服务引用。</summary>
     public static void Initialize(ManualLogSource log, ModConfig config, CampaignIslandModel campaign, BloodMoonModel bloodMoon, EnemyScalingModel enemyScaling, AbilitySlotManager abilities, InteropAccessor interop)

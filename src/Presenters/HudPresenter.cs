@@ -1,4 +1,5 @@
 using KingdomThreeIslands.Config;
+using KingdomThreeIslands.Core;
 using KingdomThreeIslands.Models;
 using KingdomThreeIslands.Views;
 using UnityEngine;
@@ -23,11 +24,19 @@ public sealed class HudPresenter
     {
         if (Input.GetKeyDown(_config.ToggleHudKey.Value)) _hudVisible = !_hudVisible;
         if (Input.GetKeyDown(_config.TogglePoiKey.Value)) _poiVisible = !_poiVisible;
-        _abilities.TryTrigger(AbilitySlotType.CharacterQ, Time.unscaledTime, _config.EnableExperimentalSlotTrigger.Value && Input.GetKeyDown(_config.SlotQKey.Value));
-        _abilities.TryTrigger(AbilitySlotType.SteedW, Time.unscaledTime, _config.EnableExperimentalSlotTrigger.Value && Input.GetKeyDown(_config.SlotWKey.Value));
-        _abilities.TryTrigger(AbilitySlotType.ArtifactE, Time.unscaledTime, _config.EnableExperimentalSlotTrigger.Value && Input.GetKeyDown(_config.SlotEKey.Value));
-        _state = _telemetry.Capture(_poiVisible);
+        var canUseAbilityInput = _state.IsInGameplay && Time.timeScale > 0.001f && _telemetry.CanPlayerUseAbilities();
+        var canUseExperimentalSlots = _config.EnableExperimentalSlotTrigger.Value && canUseAbilityInput;
+        if (_abilities.TryTrigger(AbilitySlotType.CharacterQ, Time.time, canUseAbilityInput && Input.GetKeyDown(_config.SlotQKey.Value)))
+            _telemetry.InvalidateAbilitiesCache();
+        if (_abilities.TryTrigger(AbilitySlotType.SteedW, Time.time, canUseExperimentalSlots && Input.GetKeyDown(_config.SlotWKey.Value)))
+            _telemetry.InvalidateAbilitiesCache();
+        if (_abilities.TryTrigger(AbilitySlotType.ArtifactE, Time.time, canUseExperimentalSlots && Input.GetKeyDown(_config.SlotEKey.Value)))
+            _telemetry.InvalidateAbilitiesCache();
+        var hudVisible = _hudVisible && _config.EnableHud.Value;
+        _state = _telemetry.Capture(_poiVisible, hudVisible);
     }
     /// <summary>将纯状态快照交给视图绘制。</summary>
-    public void OnGUI() { if (_hudVisible && _config.EnableHud.Value) _view.Draw(_state, _config.HudScale.Value); }
+    public void OnGUI() { if (_hudVisible && _config.EnableHud.Value) _view.Draw(_state, _config.HudScale.Value, LogDiagnostic); }
+
+    private static void LogDiagnostic(string message) => RuntimeServices.Log?.LogInfo(message);
 }

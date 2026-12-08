@@ -34,7 +34,7 @@ public sealed class ModConfig
         EnableHud = file.Bind("HUD", "EnableHud", true, "Show the telemetry HUD.");
         ToggleHudKey = file.Bind("HUD", "ToggleHudKey", KeyCode.F6, "Toggle the HUD.");
         TogglePoiKey = file.Bind("HUD", "TogglePoiKey", KeyCode.F7, "Toggle point-of-interest markers.");
-        TelemetryRefreshInterval = file.Bind("HUD", "TelemetryRefreshInterval", 0.25f, "Low-frequency telemetry refresh interval.");
+        TelemetryRefreshInterval = file.Bind("HUD", "TelemetryRefreshInterval", 0.5f, "Low-frequency telemetry refresh interval.");
         HudScale = file.Bind("HUD", "HudScale", 1.0f, "HUD scale multiplier.");
         Island1BloodMoonMinDays = file.Bind("BloodMoon", "Island1MinDays", 8, "Minimum periodic blood moon interval on island one.");
         Island1BloodMoonMaxDays = file.Bind("BloodMoon", "Island1MaxDays", 9, "Maximum periodic blood moon interval on island one.");
@@ -47,6 +47,6 @@ public sealed class ModConfig
         SlotQKey = file.Bind("Abilities", "SlotQKey", KeyCode.Q, "Character ability slot key.");
         SlotWKey = file.Bind("Abilities", "SlotWKey", KeyCode.W, "Steed ability slot key.");
         SlotEKey = file.Bind("Abilities", "SlotEKey", KeyCode.E, "Artifact ability slot key.");
-        EnableExperimentalSlotTrigger = file.Bind("Abilities", "EnableExperimentalSlotTrigger", false, "Enable experimental ability activation dispatch.");
+        EnableExperimentalSlotTrigger = file.Bind("Abilities", "EnableExperimentalSlotTrigger", false, "Enable W/E slot activation dispatch. The Q slot is enabled by default.");
     }
 }
