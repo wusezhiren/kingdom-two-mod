@@ -51,3 +51,29 @@
 基线安装挂钩时查询了基类 `RulerAbility` 上缺失的 `Start`，HarmonyX 和插件各输出一条告警，随后继续初始化。互操作程序集显示，基类声明了 `Awake`、`OnEnable` 和 `OnDisable`，Miriam、Zangetsu 和 Alfred 的子类各声明了 `Start`。
 
 **修复与复验。** 已移除基类 `Start` 查找，挂接基类的三个实际生命周期方法，并为声明了 `Start` 的子类保留可选挂钩。待在 Windows 复验启动日志，确认 Harmony 查找失败告警为 0 条，并复测 Dead Lands 的 Alfred 技能。 [AbilityPatches.cs](src/Patches/AbilityPatches.cs)
+
+## 最新 Windows 复验（2026-12-09）
+
+部署 `f2e0cd3` 产物后启动经典战役。Miriam 绑定告警已消除，HUD 正常绘制。但出现能力视觉缺失、进程崩溃和本地合作卡死。
+
+| 现象 | 影响 | 初步判断 |
+| --- | --- | --- |
+| `RulerAbility.SetupRulerTorch` 空引用 | 技能效果不显示，且反复抛出异常 | 君主能力组件被激活，但 torch 视觉对象未初始化 |
+| 首次运行进程栈溢出退出 | 游戏崩溃 | 退出码 `0xC00000FD`，疑与反复触发 `OnEnable`/torch 异常相关 |
+| 本地合作卡死 | 双人同屏无法继续 | 需要进一步排查双 `Player` 解析与能力绑定 |
+| 技能能触发但无显示 | Q 槽可用、能施放，但看不到冰霜波等效果 | 与 torch 空引用高度一致 |
+
+日志证据：
+
+```text
+[Info   :KingdomThreeIslands] KingdomThreeIslands runtime initialized.
+[Info   :KingdomThreeIslands] HUD entered gameplay: scene=-3404 island=0 day=1 marked=True directorPlaying=False
+[Error  :Il2CppInterop] During invoking native->managed trampoline
+Exception: ... System.NullReferenceException ...
+  at RulerAbility.SetupRulerTorch (UnityEngine.GameObject torchObject) ...
+  at RulerAbility.OnEnable () ...
+  at Rulers.ItemBasedRulerAbility.SetRulerItemLocal (ItemOfPower+ItemType itemType) ...
+[Info   :KingdomThreeIslands] HUD first draw: ... abilities=3 ...
+```
+
+`RulerAbility.OnEnable` 在骑手视觉激活时执行，`SetupRulerTorch` 收到空的 `torchObject`。这可以解释“技能能触发但看不到效果”。开发端应核对经典生态下骑手预制体是否包含并初始化 torch，同时排查本地合作时对二号玩家能力的重复激活或绑定。
