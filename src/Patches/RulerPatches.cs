@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using HarmonyLib;
 using Assets.Scripts.Rulers;
 using KingdomThreeIslands.Core;
@@ -10,7 +10,7 @@ using ItemType = ItemOfPower.ItemType;
 
 namespace KingdomThreeIslands.Patches;
 
-/// <summary>同步君主存档、外观和一号玩家的角色技能。</summary>
+/// <summary>鍚屾鍚涗富瀛樻。銆佸瑙傚拰涓€鍙风帺瀹剁殑瑙掕壊鎶€鑳姐€?/summary>
 internal static class RulerPatches
 {
     private static readonly MonarchType[] ClassicRiderModels = { MonarchType.Miriam, MonarchType.Gebel, MonarchType.Zangetsu };
@@ -23,6 +23,10 @@ internal static class RulerPatches
     private static int _playerTwoSceneHandle = -1;
     private static bool _playerTwoInputReady;
     private static float _nextPlayerTwoRebindRetry;
+    private static readonly System.Collections.Generic.HashSet<int> SandboxRulerCycles = new();
+    private static readonly System.Collections.Generic.HashSet<int> SandboxStatueFixLogs = new();
+    private static int _sandboxRulerCycleScene = -1;
+    private static float _nextSandboxRulerMaintenance;
 
     private static void ResetPlayerTwoContext()
     {
@@ -115,7 +119,7 @@ internal static class RulerPatches
             _nextPlayerTwoRebindRetry = Time.unscaledTime + 0.5f;
     }
 
-    private static void RebindLocalRuler(Player? player)
+    internal static void RebindLocalRuler(Player? player)
     {
         if (AbilityPatches.IsCoopTransitioning || !CampaignPatches.IsClassicBiomeActive()) return;
         if (AbilityPatches.IsPlayerTwo(player)) RebindPlayerTwoRuler(player);
@@ -347,10 +351,59 @@ internal static class RulerPatches
 
     private static void PrepareAnimator(RulerAbility ability, Rider rider)
     {
-        if (InteropAccessor.IsAlive(ability.animator)) return;
+        var current = ability.animator;
+        if (InteropAccessor.IsAlive(current) && current!.isActiveAndEnabled &&
+            current.transform.IsChildOf(rider.transform)) return;
         var animator = rider.Animator;
         if (!InteropAccessor.IsAlive(animator)) animator = rider.GetComponentInChildren<Animator>(true);
         if (InteropAccessor.IsAlive(animator)) ability.animator = animator;
+    }
+
+    /// <summary>
+    /// The ability recovers from its startup animation through an AnimationEventBroadcaster on
+    /// the rider's torch. Sandbox riders can be reused without a fresh OnEnable, leaving the
+    /// broadcaster bound to a previous torch, so the startup flag never clears and the ability
+    /// can only be cast once. Rebind the broadcaster whenever the active rider changes.
+    /// </summary>
+    private static void EnsureRulerTorch(RulerAbility ability, Rider? rider)
+    {
+        if (!InteropAccessor.IsAlive(ability) || !InteropAccessor.IsAlive(rider)) return;
+        var torch = rider!.torch;
+        if (!InteropAccessor.IsAlive(torch)) return;
+        if (!InteropAccessor.IsAlive(torch.GetComponent<AnimationEventBroadcaster>()))
+            torch.AddComponent<AnimationEventBroadcaster>();
+        if (InteropAccessor.SameNativeObject(ability.torchObject, torch) &&
+            InteropAccessor.IsAlive(ability._recoverEventBroadcaster)) return;
+        ability.SetupRulerTorch(torch);
+        RuntimeServices.Log?.LogInfo(
+            $"[RulerAbility] torch rebound ability={InteropAccessor.GetNativeTypeName(ability)} " +
+            $"torch={torch.name} broadcaster={InteropAccessor.IsAlive(ability._recoverEventBroadcaster)}");
+    }
+
+    /// <summary>
+    /// Keep an already-bound ruler ability usable after a rider or mount swap. The native
+    /// Update loop silently returns while controllerInput is null, so reacquire it and make
+    /// sure the ability animator belongs to the rider that is visible right now.
+    /// </summary>
+    internal static void RepairActiveAbility(RulerAbility ability, Player player)
+    {
+        if (!InteropAccessor.IsAlive(ability) || !InteropAccessor.IsAlive(player)) return;
+        try
+        {
+            if (!InteropAccessor.SameNativeObject(ability.player, player)) ability.player = player;
+            if (!InteropAccessor.IsAlive(ability.controllerInput)) ability.UpdateControllerInput();
+            var rider = player._activeRider;
+            if (InteropAccessor.IsAlive(rider) && rider!.riderModel == player.model)
+            {
+                PrepareAnimator(ability, rider);
+                EnsureRulerTorch(ability, rider);
+            }
+        }
+        catch (Exception exception)
+        {
+            RuntimeServices.Interop?.WarnOnce("RulerAbility.RepairActiveAbility",
+                $"Could not repair the active ruler ability ({exception.GetType().Name}).");
+        }
     }
 
     private static RulerAbility? PrepareActiveAbility(Player player, Steed steed, MonarchType model, out bool inputReady)
@@ -376,7 +429,10 @@ internal static class RulerPatches
         if (ability.TryCast<GebelRulerAbility>() is { } gebel) gebel.steed = steed;
         var activeRider = player._activeRider;
         if (InteropAccessor.IsAlive(activeRider))
+        {
             TryRunStep("PrepareAnimator", () => PrepareAnimator(ability, activeRider));
+            TryRunStep("EnsureRulerTorch", () => EnsureRulerTorch(ability, activeRider));
+        }
         if (!ability.isActiveAndEnabled)
             TryRunStep("SetActiveRiderVisual", () => TrySetRiderVisual(steed, player, model));
         if (!ability.isActiveAndEnabled) return null;
@@ -390,7 +446,7 @@ internal static class RulerPatches
         {
             if (ability.TryCast<MiriamRulerAbility>() is { } miriam) ClassicVfxPoolHelper.EnsurePool(miriam.icePillar);
         });
-        // 使用原版流程从游戏玩家解析对应的 Rewired 输入玩家。
+        // 浣跨敤鍘熺増娴佺▼浠庢父鎴忕帺瀹惰В鏋愬搴旂殑 Rewired 杈撳叆鐜╁銆?
         inputReady = TryRunStep("UpdateControllerInput", ability.UpdateControllerInput);
         TryRunStep("RecoverStuckRulerCooldown", () => AbilityPatches.RecoverStuckRulerCooldown(ability));
         return ability;
@@ -420,7 +476,7 @@ internal static class RulerPatches
         return method;
     }
 
-    /// <summary>原版坐骑初始化后补齐经典战役的君主骑手。</summary>
+    /// <summary>鍘熺増鍧愰獞鍒濆鍖栧悗琛ラ綈缁忓吀鎴樺焦鐨勫悰涓婚獞鎵嬨€?/summary>
     [HarmonyPatch(typeof(Steed), nameof(Steed.InitializeBiomeSpecificRulers))]
     private static class SteedInitializeRulersPatch
     {
@@ -439,7 +495,7 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>在原版与插件共用的骑手激活入口预置能力引用。</summary>
+    /// <summary>鍦ㄥ師鐗堜笌鎻掍欢鍏辩敤鐨勯獞鎵嬫縺娲诲叆鍙ｉ缃兘鍔涘紩鐢ㄣ€?/summary>
     [HarmonyPatch(typeof(Steed), nameof(Steed.SetActiveRiderVisual), typeof(MonarchType))]
     private static class SteedActivateRiderPatch
     {
@@ -461,7 +517,7 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>本地玩家换马后同步经典君主外观和技能。</summary>
+    /// <summary>鏈湴鐜╁鎹㈤┈鍚庡悓姝ョ粡鍏稿悰涓诲瑙傚拰鎶€鑳姐€?/summary>
     [HarmonyPatch(typeof(Steed), nameof(Steed.SetMode), typeof(SteedMode), typeof(Player))]
     private static class SteedSetModePatch
     {
@@ -502,7 +558,7 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>经典战役保留三位君主的原生皮肤。</summary>
+    /// <summary>缁忓吀鎴樺焦淇濈暀涓変綅鍚涗富鐨勫師鐢熺毊鑲ゃ€?/summary>
     [HarmonyPatch(typeof(RiderData), nameof(RiderData.GetSkinFallbackModel), typeof(Biomes), typeof(MonarchType))]
     private static class RiderDataSkinFallbackPatch
     {
@@ -513,7 +569,7 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>重建玩家模型后重新绑定角色能力。</summary>
+    /// <summary>閲嶅缓鐜╁妯″瀷鍚庨噸鏂扮粦瀹氳鑹茶兘鍔涖€?/summary>
     [HarmonyPatch]
     private static class PlayerSetupModelPatch
     {
@@ -533,7 +589,7 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>在神龛交易后同步付费玩家的君主。</summary>
+    /// <summary>鍦ㄧ榫涗氦鏄撳悗鍚屾浠樿垂鐜╁鐨勫悰涓汇€?/summary>
     [HarmonyPatch]
     private static class ChangeRulerShopPayPatch
     {
@@ -546,7 +602,7 @@ internal static class RulerPatches
     private static Player? CapturePayingPlayer(Payable payable) =>
         !AbilityPatches.IsCoopTransitioning && CampaignPatches.IsClassicBiomeActive() ? payable.interactingPlayer : null;
 
-    /// <summary>保留三位君主在经典战役中的存档外观。</summary>
+    /// <summary>淇濈暀涓変綅鍚涗富鍦ㄧ粡鍏告垬褰逛腑鐨勫瓨妗ｅ瑙傘€?/summary>
     [HarmonyPatch]
     private static class CampaignCheckRulerAppearancePatch
     {
@@ -570,7 +626,7 @@ internal static class RulerPatches
         }
     }
 
-    /// <summary>将原版君主解救雕像与金币切换商店加入经典战役的后续岛屿。</summary>
+    /// <summary>灏嗗師鐗堝悰涓昏В鏁戦洉鍍忎笌閲戝竵鍒囨崲鍟嗗簵鍔犲叆缁忓吀鎴樺焦鐨勫悗缁矝灞裤€?/summary>
     [HarmonyPatch(typeof(LevelLayout), nameof(LevelLayout.Generate), typeof(LevelConfig))]
     private static class RulerStatueLayoutPatch
     {
@@ -585,7 +641,9 @@ internal static class RulerPatches
             }
             else if (island > 0)
                 ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.UnlockNewRulerStatue, LevelBlockSide.Right);
-            ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.ChangeRulerShop, LevelBlockSide.Left);
+            // 娴嬭瘯宀涘垏鎹㈠晢搴椾氦缁欏師鐗?ShopPlanner锛屾墿寤哄煄澧欏悗鎵嶇敱鍩庡牎闃熷垪鍘熺敓鎽嗘斁銆?
+            if (!ClassicBlockInjector.IsSandboxIsland(island))
+                ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.ChangeRulerShop, LevelBlockSide.Left);
         }
     }
 
@@ -600,6 +658,117 @@ internal static class RulerPatches
         return null;
     }
 
+    /// <summary>鍒ゆ柇褰撳墠鏄惁澶勪簬娴嬭瘯宀涳紙宀涘笨 1锛夋矙鐩掍笂涓嬫枃銆?/summary>
+    internal static bool IsSandboxContext()
+    {
+        if (!RuntimeServices.IsIsland1SandboxEnabled) return false;
+        var save = CampaignSaveData.current;
+        if (InteropAccessor.IsAlive(save))
+        {
+            var land = save!.CurrentLand;
+            if (land < 0) land = save.currentLand;
+            if (land >= 0) return land == 0;
+        }
+        if (RuntimeServices.Campaign is { } campaign && campaign.IsSynchronized)
+            return campaign.CurrentIslandIndex == 0;
+        return true;
+    }
+
+    /// <summary>娴嬭瘯宀涗笂鐨勮В鏁戜汉璐ㄩ洉鍍忕洿鎺ユ槧灏勫埌瀵瑰簲鍚涗富骞跺彲浠樻锛岃烦杩囬暱寮撴墜娴佺▼銆?/summary>
+    private static void ApplySandboxStatue(UnlockNewRulerStatue statue)
+    {
+        if (!InteropAccessor.IsAlive(statue) || !IsSandboxContext()) return;
+        var model = GetSandboxStatueRuler(statue);
+        if (model is null) return;
+        var previousRuler = statue.rulerToUnlock;
+        var previousStatus = statue.status;
+        statue.rulerToUnlock = model.Value;
+        var caged = model.Value switch
+        {
+            MonarchType.Gebel => statue.gebelCaged,
+            MonarchType.Zangetsu => statue.zangetsuCaged,
+            MonarchType.Alfred => statue.alfredCaged,
+            _ => null
+        };
+        if (InteropAccessor.IsAlive(caged)) statue.rulerObject = caged;
+        var save = CampaignSaveData.current;
+        var unlocked = InteropAccessor.IsAlive(save) &&
+            save!.GetRulerStatus(model.Value).lockState == Player.LockState.Unlocked;
+        if (!unlocked && InteropAccessor.IsAlive(caged))
+        {
+            if (!caged!.gameObject.activeSelf) caged.gameObject.SetActive(true);
+            if (!InteropAccessor.IsAlive(statue.rulerAnimator))
+            {
+                var animator = caged.GetComponent<Animator>();
+                if (InteropAccessor.IsAlive(animator)) statue.rulerAnimator = animator;
+            }
+        }
+        statue._status_k__BackingField = unlocked
+            ? UnlockNewRulerStatue.Status.Unlocked
+            : UnlockNewRulerStatue.Status.Free;
+        if (previousRuler != statue.rulerToUnlock || previousStatus != statue.status)
+        {
+            var canAnimate = InteropAccessor.IsAlive(statue.cageAnimator) &&
+                InteropAccessor.IsAlive(statue.cageBackgroundAnimator) &&
+                InteropAccessor.IsAlive(statue.rulerAnimator);
+            if (canAnimate)
+            {
+                try { statue.SetAppearance(false); }
+                catch (Exception exception)
+                {
+                    WarnStep("ApplySandboxStatue.SetAppearance", exception);
+                    ApplySandboxStatueVisibility(statue);
+                }
+            }
+            else
+            {
+                // Imported sandbox blocks can miss one of the optional animators. The native
+                // SetAppearance path calls all three unconditionally, so keep the visual state
+                // correct without entering that null path.
+                ApplySandboxStatueVisibility(statue);
+                RuntimeServices.Log?.LogInfo(
+                    $"[RulerStatue] appearance fallback name={statue.gameObject.name} " +
+                    $"animators={InteropAccessor.IsAlive(statue.cageAnimator)}/" +
+                    $"{InteropAccessor.IsAlive(statue.cageBackgroundAnimator)}/" +
+                    $"{InteropAccessor.IsAlive(statue.rulerAnimator)} status={statue.status}");
+            }
+        }
+        if (SandboxStatueFixLogs.Add(statue.GetInstanceID()))
+            RuntimeServices.Log?.LogInfo(
+                $"[RulerStatue] sandbox fix name={statue.gameObject.name} ruler={statue.rulerToUnlock} " +
+                $"status={statue.status} caged={(InteropAccessor.IsAlive(caged) ? caged!.name : "null")}");
+    }
+
+    private static void ApplySandboxStatueVisibility(UnlockNewRulerStatue statue)
+    {
+        GameObject? rulerObject = null;
+        try { rulerObject = statue.rulerObject; }
+        catch (Exception exception) { WarnStep("ApplySandboxStatue.Visibility", exception); }
+        if (!InteropAccessor.IsAlive(rulerObject)) return;
+        var visible = statue.status == UnlockNewRulerStatue.Status.Locked;
+        if (rulerObject!.activeSelf != visible) rulerObject.SetActive(visible);
+    }
+
+    /// <summary>鍦烘櫙鍔犺浇鍚庡厹搴曚慨澶嶆祴璇曞矝闆曞儚锛岄伩鍏嶆棭鏈?Awake 鏃剁敓鎬佷俊鎭皻鏈氨缁€?/summary>
+    internal static void TickSandboxRulers()
+    {
+        if (!RuntimeServices.IsInGameplay || !IsSandboxContext()) return;
+        if (Time.unscaledTime < _nextSandboxRulerMaintenance) return;
+        _nextSandboxRulerMaintenance = Time.unscaledTime + 2f;
+        try
+        {
+            foreach (var statue in UnityEngine.Object.FindObjectsOfType<UnlockNewRulerStatue>(true))
+            {
+                if (!InteropAccessor.IsAlive(statue)) continue;
+                ApplySandboxStatue(statue!);
+            }
+        }
+        catch (Exception exception)
+        {
+            WarnStep("TickSandboxRulers", exception);
+        }
+    }
+
     private static int? GetSandboxStatueLevel(UnlockNewRulerStatue statue) => GetSandboxStatueRuler(statue) switch
     {
         MonarchType.Gebel => statue.GebelLevelIndex,
@@ -612,14 +781,19 @@ internal static class RulerPatches
     {
         private static void Postfix(UnlockNewRulerStatue __instance)
         {
-            if (!CampaignPatches.IsClassicBiomeActive() || !RuntimeServices.IsIsland1SandboxEnabled) return;
-            CampaignPatches.SyncFromActiveSave();
-            if (RuntimeServices.Campaign?.CurrentIslandIndex == 0 && GetSandboxStatueLevel(__instance) is { } level)
-                __instance.SetRuler(level);
+            if (!IsSandboxContext()) return;
+            try
+            {
+                ApplySandboxStatue(__instance);
+            }
+            catch (Exception exception)
+            {
+                WarnStep("ApplySandboxStatue.Awake", exception);
+            }
         }
     }
 
-    /// <summary>按经典战役岛屿选择原版解救雕像对应的君主。</summary>
+    /// <summary>鎸夌粡鍏告垬褰瑰矝灞块€夋嫨鍘熺増瑙ｆ晳闆曞儚瀵瑰簲鐨勫悰涓汇€?/summary>
     [HarmonyPatch(typeof(UnlockNewRulerStatue), nameof(UnlockNewRulerStatue.SetRuler), typeof(int))]
     private static class UnlockNewRulerStatueSetRulerPatch
     {
@@ -635,17 +809,53 @@ internal static class RulerPatches
             else if (campaign.CurrentIslandIndex == 1) __0 = __instance.GebelLevelIndex;
             else if (campaign.CurrentIslandIndex == 2) __0 = __instance.ZangetsuLevelIndex;
         }
+
+        private static void Postfix(UnlockNewRulerStatue __instance)
+        {
+            if (!IsSandboxContext()) return;
+            try
+            {
+                ApplySandboxStatue(__instance);
+            }
+            catch (Exception exception)
+            {
+                WarnStep("ApplySandboxStatue.SetRuler", exception);
+            }
+        }
     }
 
-    /// <summary>原版解救雕像付费后重新绑定付费玩家的原生能力。</summary>
+    /// <summary>鍘熺増瑙ｆ晳闆曞儚浠樿垂鍚庨噸鏂扮粦瀹氫粯璐圭帺瀹剁殑鍘熺敓鑳藉姏銆?/summary>
     [HarmonyPatch(typeof(UnlockNewRulerStatue), nameof(UnlockNewRulerStatue.Pay))]
     private static class UnlockNewRulerStatuePayPatch
     {
         private static void Prefix(UnlockNewRulerStatue __instance, out Player? __state) => __state = CapturePayingPlayer(__instance);
-        private static void Postfix(Player? __state) => RebindLocalRuler(__state);
+
+        private static void Postfix(UnlockNewRulerStatue __instance, Player? __state)
+        {
+            if (IsSandboxContext())
+            {
+                try
+                {
+                    var model = GetSandboxStatueRuler(__instance);
+                    var save = CampaignSaveData.current;
+                    if (model is not null && InteropAccessor.IsAlive(save) &&
+                        save!.GetRulerStatus(model.Value).lockState != Player.LockState.Unlocked)
+                    {
+                        save.SetRulerLockState(model.Value, Player.LockState.Unlocked);
+                        RuntimeServices.Log?.LogInfo($"[RulerStatue] sandbox unlock saved ruler={model}");
+                    }
+                    ApplySandboxStatue(__instance);
+                }
+                catch (Exception exception)
+                {
+                    WarnStep("ApplySandboxStatue.Pay", exception);
+                }
+            }
+            RebindLocalRuler(__state);
+        }
     }
 
-    /// <summary>经典战役金币切换商店仅保留三位可购买君主。</summary>
+    /// <summary>缁忓吀鎴樺焦閲戝竵鍒囨崲鍟嗗簵浠呬繚鐣欎笁浣嶅彲璐拱鍚涗富銆?/summary>
     [HarmonyPatch(typeof(ChangeRulerShop), nameof(ChangeRulerShop.Awake))]
     private static class ChangeRulerShopSetupPatch
     {
@@ -679,9 +889,119 @@ internal static class RulerPatches
             __instance.currentPortraitIndex = currentIndex;
         }
     }
+
+    /// <summary>娴嬭瘯宀涗笂鍗充娇娌℃湁涓栫晫鏉冮檺锛屼篃瑕佽鍚涗富鍟嗗簵鑷姩杞崲鍒板彲璐拱鐨勫悰涓汇€?/summary>
+    [HarmonyPatch(typeof(ChangeRulerShop), nameof(ChangeRulerShop.OnEnable))]
+    private static class ChangeRulerShopOnEnablePatch
+    {
+        private static void Postfix(ChangeRulerShop __instance)
+        {
+            if (!CampaignPatches.IsClassicBiomeActive() || !IsSandboxContext() ||
+                !InteropAccessor.IsAlive(__instance)) return;
+            try
+            {
+                var scene = SceneManager.GetActiveScene().handle;
+                if (_sandboxRulerCycleScene != scene)
+                {
+                    _sandboxRulerCycleScene = scene;
+                    SandboxRulerCycles.Clear();
+                }
+                if (SandboxRulerCycles.Add(__instance.GetInstanceID()))
+                {
+                    __instance.UpdateShrineVisuals();
+                    if (!NetworkBigBoss.HasWorldAuth) __instance.StartCoroutine(__instance.CycleRulers());
+                }
+                RuntimeServices.Log?.LogInfo(
+                    $"[RulerShop] sandbox enable hasWorldAuth={NetworkBigBoss.HasWorldAuth} " +
+                    $"index={__instance.currentPortraitIndex} models={DescribeRulerModels(__instance)} " +
+                    $"selected={SafeRulerModel(__instance)} p1={AbilityPatches.FindPlayerOne()?.model.ToString() ?? "missing"}");
+            }
+            catch (Exception exception)
+            {
+                WarnStep("ChangeRulerShop.OnEnable", exception);
+            }
+        }
+    }
+
+    private static string DescribeRulerModels(ChangeRulerShop shop)
+    {
+        var models = shop.allRulerModels;
+        if (!InteropAccessor.IsAlive(models)) return "[]";
+        var values = new System.Collections.Generic.List<string>();
+        for (var i = 0; i < models.Count; i++) values.Add(models[i].ToString());
+        return "[" + string.Join(",", values) + "]";
+    }
+
+    private static string SafeRulerModel(ChangeRulerShop shop)
+    {
+        var models = shop.allRulerModels;
+        if (!InteropAccessor.IsAlive(models) || models.Count == 0) return "none";
+        var index = shop.currentPortraitIndex;
+        return index >= 0 && index < models.Count ? models[index].ToString() : "out-of-range";
+    }
+
+    /// <summary>
+    /// 鍘熺増鍒囨崲鍚涗富鐨?set_model 浼氶噸寤哄瑙傦紱缁忓吀鎴樺焦涓嬪瑙傛暟鎹彲鑳界己澶辫€屾姏绌哄紩鐢紝
+    /// 杩欓噷淇濈暀宸插啓鍏ョ殑妯″瀷鍊硷紝骞朵氦缁欐湰妯＄粍鐨勫悰涓昏瑙?鑳藉姏绯荤粺鎺ョ銆?
+    /// </summary>
+    [HarmonyPatch(typeof(Player), nameof(Player.model), MethodType.Setter)]
+    private static class PlayerModelSetterFallbackPatch
+    {
+        private static void Prefix(Player __instance, MonarchType value)
+        {
+            try
+            {
+                PrepareModelSwitch(__instance, value);
+            }
+            catch (Exception exception)
+            {
+                WarnStep("PrepareModelSwitch", exception);
+            }
+        }
+
+        private static void Finalizer(Player __instance, MonarchType value, Exception __exception)
+        {
+            if (__exception is null) return;
+            if (__exception is not NullReferenceException &&
+                __exception.GetType().Name != "Il2CppException")
+                throw __exception;
+            try
+            {
+                if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance)) return;
+                if (__instance._model != value) __instance._model = value;
+                RuntimeServices.Log?.LogWarning(
+                    $"[ClassicBlockInjector] player model fallback value={value} " +
+                    $"reason={__exception.GetType().Name}");
+                RebindLocalRuler(__instance);
+            }
+            catch (Exception exception)
+            {
+                WarnStep("ModelFallback", exception);
+            }
+        }
+    }
+
+    /// <summary>鍘熺増 set_model 浼氫粠鍧愰獞褰撳墠楠戞墜璇诲彇鐜嬪啝锛屽垏鎹㈠墠鍏堟妸鐩爣鍚涗富楠戞墜琛ラ綈骞舵寕涓娿€?/summary>
+    private static void PrepareModelSwitch(Player player, MonarchType value)
+    {
+        if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(player)) return;
+        if (!RulerRosterModel.Contains(value)) return;
+        var steed = player.steed;
+        if (!InteropAccessor.IsAlive(steed) || !steed!.gameObject.activeInHierarchy ||
+            !InteropAccessor.SameNativeObject(steed.Rider, player)) return;
+        EnsureClassicSteedRiders(steed);
+        var pairs = steed._riderObjectPairs;
+        if (!InteropAccessor.IsAlive(pairs) || !pairs!.TryGetValue(value, out var visual) ||
+            !InteropAccessor.IsAlive(visual)) return;
+        var rider = visual!.GetComponent<Rider>();
+        if (!InteropAccessor.IsAlive(rider)) return;
+        if (!rider!.gameObject.activeSelf) rider.gameObject.SetActive(true);
+        steed.activeRider = rider;
+        player._activeRider = rider;
+    }
 }
 
-/// <summary>为经典战役当前运行实例补齐跨生态的特效池。</summary>
+/// <summary>涓虹粡鍏告垬褰瑰綋鍓嶈繍琛屽疄渚嬭ˉ榻愯法鐢熸€佺殑鐗规晥姹犮€?/summary>
 internal static class ClassicVfxPoolHelper
 {
     private static PoolManager? _manager;
@@ -774,9 +1094,11 @@ internal static class ClassicVfxPoolHelper
                 if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__0) ||
                     InteropAccessor.IsAlive(Pool.GetPoolFromPrefabAsset(__0))) return;
 
+                // 璺ㄧ敓鎬佸晢搴?宸ュ叿棰勫埗浣撳彲鑳芥病鏈夊綋鍓嶇敓鎬佺殑姹狅紱鍏佽寤烘睜骞剁洿鎺ュ疄渚嬪寲鍏滃簳銆?
+                __4 = true;
                 __5 = true;
-                // 场景管理器尚未就绪时允许原版直接实例化。
-                if (!InteropAccessor.IsAlive(FindPoolManager())) __4 = true;
+                RuntimeServices.Interop?.WarnOnce("Pool.SpawnGO." + __0.name,
+                    $"Missing pool for {__0.name}; instantiating directly.");
             }
             catch (Exception exception)
             {

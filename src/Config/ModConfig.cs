@@ -9,6 +9,10 @@ public sealed class ModConfig
     public ConfigEntry<bool> EnableMod { get; }
     public ConfigEntry<int> PreferredBiomeIndexOverride { get; }
     public ConfigEntry<bool> EnableIsland1Sandbox { get; }
+    public ConfigEntry<bool> SandboxStartWithGriffin { get; }
+    public ConfigEntry<bool> SandboxRemoveAllForest { get; }
+    public ConfigEntry<bool> SandboxPaySelfTest { get; }
+    public ConfigEntry<bool> SkipStartupSplash { get; }
     public ConfigEntry<bool> EnableHud { get; }
     public ConfigEntry<KeyCode> ToggleHudKey { get; }
     public ConfigEntry<KeyCode> TogglePoiKey { get; }
@@ -35,6 +39,11 @@ public sealed class ModConfig
         EnableMod = file.Bind("General", "EnableMod", true, "Enable the mod runtime.");
         PreferredBiomeIndexOverride = file.Bind("General", "PreferredBiomeIndexOverride", -1, "Biome index override, or -1 for the campaign default.");
         EnableIsland1Sandbox = file.Bind("Sandbox", "EnableIsland1Sandbox", true, "Expand classic island one and place the full sandbox roster there.");
+        SandboxStartWithGriffin = file.Bind("Sandbox", "SandboxStartWithGriffin", true, "Start classic island one mounted on the griffin.");
+        SandboxRemoveAllForest = file.Bind("Sandbox", "SandboxRemoveAllForest", true, "Remove every tree on classic island one for quick expansion.");
+        SandboxPaySelfTest = file.Bind("Sandbox", "SandboxPaySelfTest", false,
+            "Run one-shot real payment tests for each sandbox building type after entering island one. F9 also starts a run.");
+        SkipStartupSplash = file.Bind("Startup", "SkipStartupSplash", true, "Skip the animated splash screens shown before the main menu.");
         EnableHud = file.Bind("HUD", "EnableHud", true, "Show the telemetry HUD.");
         ToggleHudKey = file.Bind("HUD", "ToggleHudKey", KeyCode.F6, "Toggle the HUD.");
         TogglePoiKey = file.Bind("HUD", "TogglePoiKey", KeyCode.F7, "Toggle point-of-interest markers.");

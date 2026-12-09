@@ -48,11 +48,12 @@ public sealed class HudPresenter : IModPresenter
 
             var hudVisible = _hudVisible && _config.EnableHud.Value;
             _state = _telemetry.Capture(_poiVisible, hudVisible, _infiniteResourcesEnabled);
+            var abilityTime = Time.timeSinceLevelLoad;
             var canUseAbilityInput = _state.IsInGameplay && Time.timeScale > 0.001f && _telemetry.CanPlayerUseAbilities();
             var triggeredRuler = false;
             if (Input.GetKeyDown(_config.SlotQKey.Value))
             {
-                triggeredRuler = _abilities.TryTrigger(AbilitySlotType.CharacterQ, Time.time, canUseAbilityInput);
+                triggeredRuler = _abilities.TryTrigger(AbilitySlotType.CharacterQ, abilityTime, canUseAbilityInput);
                 if (triggeredRuler)
                 {
                     _lastQBlockedSignature = null;
@@ -60,13 +61,13 @@ public sealed class HudPresenter : IModPresenter
                 }
                 else LogQBlocked(canUseAbilityInput);
             }
-            if (_abilities.TryTrigger(AbilitySlotType.SteedW, Time.time, canUseAbilityInput && Input.GetKeyDown(_config.SlotWKey.Value)))
+            if (_abilities.TryTrigger(AbilitySlotType.SteedW, abilityTime, canUseAbilityInput && Input.GetKeyDown(_config.SlotWKey.Value)))
                 _telemetry.InvalidateAbilitiesCache();
 
             // 经典君主与合成神器共用当前骑手的动画器，同帧输入时优先处理 Q。
             if (canUseAbilityInput && Input.GetKeyDown(_config.SlotEKey.Value) &&
                 (!triggeredRuler || !CampaignPatches.IsClassicBiomeActive()) &&
-                _abilities.TryTrigger(AbilitySlotType.ArtifactE, Time.time, true))
+                _abilities.TryTrigger(AbilitySlotType.ArtifactE, abilityTime, true))
                 _telemetry.InvalidateAbilitiesCache();
         }
         catch (Exception exception)
@@ -82,7 +83,7 @@ public sealed class HudPresenter : IModPresenter
         var now = Time.unscaledTime;
         if (now < _nextQBlockedLog) return;
         var handler = _abilities.GetHandler(AbilitySlotType.CharacterQ);
-        var status = (handler as GameAbilitySlotHandler)?.ReadRulerDiagnostics(Time.time) ?? default;
+        var status = (handler as GameAbilitySlotHandler)?.ReadRulerDiagnostics(Time.timeSinceLevelLoad) ?? default;
         var state = $"inGameplay={_state.IsInGameplay} canInput={canInput} hasHandler={handler is not null} alive={status.Alive} active={status.Active} canActivate={status.CanActivate} canCancel={status.CanCancel}";
         var cooldownAnimation = status.CooldownAnimationOver?.ToString() ?? "unknown";
         var signature = $"{state} cooling={status.CooldownRemaining > 0.001f} cdAnimOver={cooldownAnimation}";

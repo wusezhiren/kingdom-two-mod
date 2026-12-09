@@ -115,7 +115,13 @@ internal static class CampaignPatches
         var level = (int)castle!.level;
         campaign.SetCastleLevel(level);
         if (!campaign.IsClassicCampaign) return;
-        castle.noWorkshop = !campaign.CanUnlockStoneTierShops(level);
+        var stoneTierUnlocked = campaign.CanUnlockStoneTierShops(level);
+        if (castle.noWorkshop == stoneTierUnlocked)
+        {
+            castle.noWorkshop = !stoneTierUnlocked;
+            RuntimeServices.Log?.LogInfo(
+                $"[CampaignPatches] castle rules level={level} noWorkshop={castle.noWorkshop} tech={campaign.FurthestTechAge}");
+        }
 
         var upgrade = castle._payableUpgrade;
         if (level < 4 || campaign.CanUpgradeCastleFrom(level) || !InteropAccessor.IsAlive(upgrade)) return;
@@ -189,6 +195,19 @@ internal static class CastleReQueueBuildingsPatch
     private static void Postfix(Castle __instance) => ShopPlannerGatePatch.PruneCastleQueue(__instance);
 }
 
+/// <summary>在扩建城墙和主堡完工后重新校准工坊及商店门控。</summary>
+[HarmonyPatch(typeof(Castle), nameof(Castle.UpgradeWallsOrWrecks), typeof(float), typeof(int))]
+internal static class CastleWallsUpgradePatch
+{
+    private static void Postfix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
+}
+
+[HarmonyPatch(typeof(Castle), nameof(Castle.HandleOnKeepConstructionComplete))]
+internal static class CastleKeepCompletePatch
+{
+    private static void Postfix(Castle __instance) => CampaignPatches.ApplyCastleRules(__instance);
+}
+
 /// <summary>在原生商店规划前清理尚未解锁的石器商店。</summary>
 [HarmonyPatch(typeof(ShopPlanner))]
 internal static class ShopPlannerGatePatch
@@ -207,7 +226,14 @@ internal static class ShopPlannerGatePatch
     [HarmonyPatch(nameof(ShopPlanner.GetTechAgeForShop), typeof(ShopType))]
     private static void GetTechAgeForShopPostfix(ShopType __0, ref TechnologyAge __result)
     {
-        if (!CampaignPatches.IsClassicBiomeActive() || RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
+        if (!CampaignPatches.IsClassicBiomeActive()) return;
+        CampaignPatches.SyncFromActiveSave();
+        if (RuntimeServices.Campaign is not { IsClassicCampaign: true }) return;
+        if (RuntimeServices.IsIsland1SandboxEnabled && RuntimeServices.Campaign?.CurrentIslandIndex == 0)
+        {
+            __result = TechnologyAge.None;
+            return;
+        }
         if (__result < TechnologyAge.Stone && IsStoneTierShop(__0, CampaignPatches.FindActiveCastle()))
             __result = TechnologyAge.Stone;
     }
@@ -232,13 +258,21 @@ internal static class ShopPlannerGatePatch
         CampaignPatches.SyncFromActiveSave();
         if (RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign) return;
         var castle = CampaignPatches.FindActiveCastle();
+        // 测试岛已强制解锁铁器科技，商店队列不再按等级裁剪，避免工坊队列被反复移除后无法重建。
+        if (RuntimeServices.IsIsland1SandboxEnabled && campaign.CurrentIslandIndex == 0) return;
         var unlocked = campaign.CanUnlockStoneTierShops((int?)castle?.level ?? campaign.CurrentCastleLevel);
         if (unlocked) return;
+        var removed = 0;
         for (var i = queue.Count - 1; i >= 0; i--)
         {
             var entry = queue[i];
-            if (InteropAccessor.IsAlive(entry) && IsStoneTierShop(entry.shopType, castle)) queue.RemoveAt(i);
+            if (!InteropAccessor.IsAlive(entry) || !IsStoneTierShop(entry.shopType, castle)) continue;
+            queue.RemoveAt(i);
+            removed++;
         }
+        if (removed > 0)
+            RuntimeServices.Log?.LogInfo(
+                $"[CampaignPatches] shop prune removed={removed} level={(int?)castle?.level ?? campaign.CurrentCastleLevel}");
     }
 
     private static bool IsStoneTierShop(ShopType shopType, Castle? activeCastle)

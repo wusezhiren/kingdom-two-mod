@@ -373,7 +373,7 @@ public sealed class HudTelemetryModel
 
     private void RefreshAbilities(float now)
     {
-        var gameTime = Time.time;
+        var gameTime = Time.timeSinceLevelLoad;
         _cachedAbilities = _abilities.Capture(gameTime);
         if (_lastIsSplitscreen && _cachedPlayerTwoState.IsAvailable) RefreshPlayerTwoAbilities(gameTime);
         _nextAbilityRefresh = now + 0.1f;

@@ -7,6 +7,14 @@ public sealed class ArtifactRosterModel
 {
     public const string ClassicAbilityHostName = "ClassicArtifactAbilityHost";
 
+    /// <summary>游戏内全部神器，测试岛默认全部解锁。</summary>
+    public static readonly ItemType[] AllArtifacts =
+    {
+        ItemType.ThorItem, ItemType.HelItem, ItemType.HeimdalItem, ItemType.LokiItem,
+        ItemType.HephaestusHammer, ItemType.HermesStaff, ItemType.ArtemisBow, ItemType.MedusaShield,
+        ItemType.StaffOfRa, ItemType.BookOfTheDead, ItemType.FlailOfAnubus, ItemType.ScepterOfKhonsu
+    };
+
     private static readonly ItemType[] IslandArtifacts =
     {
         ItemType.ThorItem, ItemType.HeimdalItem, ItemType.HelItem
@@ -24,12 +32,12 @@ public sealed class ArtifactRosterModel
 
     public void MarkUnlocked(ItemType item)
     {
-        if (Array.IndexOf(IslandArtifacts, item) >= 0) _unlockedItems.Add(item);
+        if (Array.IndexOf(AllArtifacts, item) >= 0) _unlockedItems.Add(item);
     }
 
     public void SetActive(ItemType item)
     {
-        if (item == ItemType.None || Array.IndexOf(IslandArtifacts, item) >= 0) ActiveItem = item;
+        if (item == ItemType.None || Array.IndexOf(AllArtifacts, item) >= 0) ActiveItem = item;
     }
 
     public bool HasUnlocked(ItemType item) => _unlockedItems.Contains(item);

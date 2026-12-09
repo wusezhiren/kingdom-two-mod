@@ -55,6 +55,7 @@ public sealed class Plugin : BasePlugin
 
             _harmony = new Harmony(PluginInfo.PLUGIN_GUID);
             _harmony.PatchAll(typeof(Plugin).Assembly);
+            SandboxPayDiagnostics.Install(_harmony);
             Log.LogInfo($"KingdomThreeIslands runtime initialized. Language={localizer.Language}.");
         }
         catch (Exception exception)

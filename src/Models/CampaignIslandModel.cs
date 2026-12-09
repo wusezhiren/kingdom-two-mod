@@ -53,7 +53,7 @@ public sealed class CampaignIslandModel
     public bool CanUnlockStoneTierShops(int castleLevel) => CanUnlockStoneTierShops(castleLevel, RuntimeServices.IsIsland1SandboxEnabled);
 
     public bool CanUnlockStoneTierShops(int castleLevel, bool enableIsland1Sandbox) =>
-        castleLevel >= 5 && HasStoneTech && (CurrentIslandIndex > 0 || IsSandboxIslandOne(enableIsland1Sandbox));
+        castleLevel >= (IsSandboxIslandOne(enableIsland1Sandbox) ? 2 : 5) && HasStoneTech;
 
     private bool IsSandboxIslandOne(bool enabled) => enabled && IsClassicCampaign && CurrentIslandIndex == 0;
 

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Il2CppInterop.Runtime.Injection;
 using UnityEngine;
 using KingdomThreeIslands.Patches;
@@ -23,7 +23,14 @@ public sealed class ModRuntimeHost : MonoBehaviour
     /// <summary>转发 Unity 每帧更新。</summary>
     public void Update()
     {
+        SandboxCoopHarness.Tick();
         ClassicBlockInjector.TickPendingBackfill();
+        RulerPatches.TickSandboxRulers();
+        AbilityPatches.TickLocalAbilities();
+        ArtifactPatches.TickSandboxArtifacts();
+        BuildingInteractionSelfTest.Tick();
+        SandboxPaySelfTest.Tick();
+        SandboxFeatureSelfTest.Tick();
         foreach (var presenter in _presenters) presenter.Update();
     }
     /// <summary>转发 Unity IMGUI 绘制阶段。</summary>

@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using HarmonyLib;
 using Il2CppInterop.Runtime.Injection;
 using KingdomThreeIslands.Core;
@@ -14,10 +14,26 @@ internal static class ArtifactPatches
 {
     private static readonly ItemType[] ClassicItems = { ItemType.ThorItem, ItemType.HeimdalItem, ItemType.HelItem };
 
+    // equippedItemOfPower 的 setter 会再次进入 ItemAbility.SetItem 的 Harmony 补丁。
+    // 记录装备时必须截断这条回环，否则 Pay/奖励发放会递归到 Stack overflow。
+    [ThreadStatic] private static bool _recordingEquipment;
+    private static float _nextArtifactTickAt;
+    private static int _artifactTickScene = -1;
+    private static readonly Dictionary<int, float> ArtifactStuckSince = new();
+    private static readonly HashSet<string> ArtifactProbeLogs = new();
+    private static readonly Dictionary<ItemType, ItemOfPower> ResourceArtifacts = new();
+    private static bool _resourceArtifactsScanned;
+
     private static ArtifactRosterModel? ClassicRoster => CampaignPatches.IsClassicBiomeActive() &&
         RuntimeServices.Campaign is { IsClassicCampaign: true } campaign ? campaign.Artifacts : null;
 
     internal static void EnsurePlayerOneArtifactReady(Player? player, bool createHost = false)
+    {
+        if (!AbilityPatches.IsPlayerOne(player)) return;
+        EnsureArtifactReady(player, createHost);
+    }
+
+    internal static void EnsureArtifactReady(Player? player, bool createHost = false)
     {
         if (AbilityPatches.IsCoopTransitioning) return;
         try
@@ -32,11 +48,12 @@ internal static class ArtifactPatches
 
     private static void EnsureArtifactHost(Player? player, bool createHost)
     {
-        if (ClassicRoster is not { } roster || !AbilityPatches.IsPlayerOne(player)) return;
+        if (ClassicRoster is not { } roster || !AbilityPatches.IsManagedLocalPlayer(player)) return;
         var rider = player!._activeRider;
         if (!InteropAccessor.IsAlive(rider)) return;
 
-        RestoreProgress(roster);
+        var isPlayerOne = AbilityPatches.IsPlayerOne(player);
+        if (isPlayerOne) RestoreProgress(roster);
         var host = player.transform.Find(ArtifactRosterModel.ClassicAbilityHostName);
         var hasHost = InteropAccessor.IsAlive(host);
         if (!hasHost && !createHost && roster.ActiveItem == ItemType.None) return;
@@ -70,7 +87,7 @@ internal static class ArtifactPatches
             UpdateHostReferences();
         }
 
-        var item = roster.ActiveItem;
+        var item = isPlayerOne ? roster.ActiveItem : SavedRulerItem(player!);
         if (item != ItemType.None || createHost) AttachAnimationBridge(ability);
         if (ability.CurrentItemType != item || (item != ItemType.None && !HasEquipped(ability, item)))
             EquipLocal(ability, player, item);
@@ -86,6 +103,14 @@ internal static class ArtifactPatches
             ability._animator_k__BackingField = rider.Animator;
             ability._itemOfPowerHolder = holder.gameObject;
         }
+    }
+
+    private static ItemType SavedRulerItem(Player player)
+    {
+        var save = CampaignSaveData.current;
+        if (!InteropAccessor.IsAlive(save)) return ItemType.None;
+        var appearance = AbilityPatches.IsPlayerTwo(player) ? save!.player2Appearance : save!.player1Appearance;
+        return appearance.rulerItem;
     }
 
     private static bool IsClassicHost(ItemAbility ability) =>
@@ -156,7 +181,7 @@ internal static class ArtifactPatches
 
     internal static void PrewarmClassicItems()
     {
-        foreach (var type in ClassicItems) PrewarmItem(FindArtifactPrefab(type));
+        foreach (var type in ArtifactRosterModel.AllArtifacts) PrewarmItem(FindArtifactPrefab(type));
     }
 
     private static void PrewarmItem(ItemOfPower? item)
@@ -209,7 +234,7 @@ internal static class ArtifactPatches
         var items = assets.itemsOfPower;
         if (!InteropAccessor.IsAlive(items)) assets.itemsOfPower = items = new();
         var pairs = assets._itemOfPowerPairs;
-        foreach (var type in ClassicItems)
+        foreach (var type in ArtifactRosterModel.AllArtifacts)
         {
             ItemOfPower? prefab = null;
             foreach (var candidate in items)
@@ -240,13 +265,18 @@ internal static class ArtifactPatches
 
     private static ItemOfPower? FindArtifactPrefab(ItemType type)
     {
-        var biome = FindNorseBiome();
-        var assets = InteropAccessor.IsAlive(biome) ? biome!.biomeSpecificAssets : null;
-        var items = InteropAccessor.IsAlive(assets) ? assets!.itemsOfPower : null;
-        if (InteropAccessor.IsAlive(items))
+        var holder = BiomeHolder.inst;
+        var biomes = InteropAccessor.IsAlive(holder) ? holder!.biomeData : null;
+        if (InteropAccessor.IsAlive(biomes))
         {
-            foreach (var item in items!)
-                if (ClassicBlockInjector.IsTemplateSource(item) && item.itemType == type) return item;
+            foreach (var biome in biomes!)
+            {
+                var assets = InteropAccessor.IsAlive(biome) ? biome.biomeSpecificAssets : null;
+                var items = InteropAccessor.IsAlive(assets) ? assets!.itemsOfPower : null;
+                if (!InteropAccessor.IsAlive(items)) continue;
+                foreach (var item in items!)
+                    if (ClassicBlockInjector.IsTemplateSource(item) && item.itemType == type) return item;
+            }
         }
         var loaded = Resources.FindObjectsOfTypeAll<ItemOfPower>()
             .FirstOrDefault(item => ClassicBlockInjector.IsTemplateSource(item) && item.itemType == type);
@@ -258,10 +288,78 @@ internal static class ArtifactPatches
             ItemType.HelItem => "Prefabs/ItemsOfPower/HelsHead",
             _ => null
         };
-        if (path is null) return null;
-        var prefab = ClassicBlockInjector.LoadResource(path);
-        var target = InteropAccessor.IsAlive(prefab) ? prefab!.GetComponentInChildren<ItemOfPower>(true) : null;
-        return ClassicBlockInjector.IsTemplateSource(target) && target!.itemType == type ? target : null;
+        if (path is not null)
+        {
+            var prefab = ClassicBlockInjector.LoadResource(path);
+            var target = InteropAccessor.IsAlive(prefab) ? prefab!.GetComponentInChildren<ItemOfPower>(true) : null;
+            if (ClassicBlockInjector.IsTemplateSource(target) && target!.itemType == type) return target;
+        }
+        return LoadArtifactFromResources(type);
+    }
+
+    private static ItemOfPower? LoadArtifactFromResources(ItemType type)
+    {
+        if (ResourceArtifacts.TryGetValue(type, out var cached) && ClassicBlockInjector.IsTemplateSource(cached))
+            return cached;
+        if (!_resourceArtifactsScanned)
+        {
+            _resourceArtifactsScanned = true;
+            foreach (var folder in new[]
+                     {
+                         "Prefabs/ItemsOfPower", "Prefabs/ItemsOfPower/greece", "Prefabs/ItemsOfPower/egypt",
+                         "Prefabs/ItemsOfPower/Egypt", "ItemsOfPower"
+                     })
+            {
+                try
+                {
+                    foreach (var item in Resources.LoadAll<ItemOfPower>(folder))
+                    {
+                        if (!ClassicBlockInjector.IsTemplateSource(item)) continue;
+                        if (!ResourceArtifacts.ContainsKey(item.itemType)) ResourceArtifacts[item.itemType] = item;
+                    }
+                    foreach (var root in Resources.LoadAll<GameObject>(folder))
+                    {
+                        if (!InteropAccessor.IsAlive(root)) continue;
+                        foreach (var item in root.GetComponentsInChildren<ItemOfPower>(true))
+                        {
+                            if (!ClassicBlockInjector.IsTemplateSource(item)) continue;
+                            if (!ResourceArtifacts.ContainsKey(item.itemType)) ResourceArtifacts[item.itemType] = item;
+                        }
+                    }
+                }
+                catch (Exception exception)
+                {
+                    RuntimeServices.Interop?.WarnOnce("ArtifactPatches.LoadAll." + folder,
+                        $"Could not load artifact resources from {folder} ({exception.GetType().Name}).");
+                }
+            }
+        }
+        if (ResourceArtifacts.TryGetValue(type, out cached) && ClassicBlockInjector.IsTemplateSource(cached))
+            return cached;
+
+        var assetName = type switch
+        {
+            ItemType.LokiItem => "LokiStaff",
+            ItemType.StaffOfRa => "StaffofRa",
+            ItemType.BookOfTheDead => "BookoftheDead",
+            ItemType.FlailOfAnubus => "FlailofAnubis",
+            ItemType.ScepterOfKhonsu => "ScepterofKhonsu",
+            _ => type.ToString()
+        };
+        foreach (var path in new[]
+                 {
+                     "Prefabs/ItemsOfPower/" + assetName, "Prefabs/ItemsOfPower/greece/" + assetName,
+                     "Prefabs/ItemsOfPower/egypt/" + assetName, "Prefabs/ItemsOfPower/" + type, assetName
+                 })
+        {
+            var prefab = ClassicBlockInjector.LoadResource(path);
+            var item = InteropAccessor.IsAlive(prefab) ? prefab!.GetComponentInChildren<ItemOfPower>(true) : null;
+            if (!ClassicBlockInjector.IsTemplateSource(item) || item!.itemType != type) continue;
+            ResourceArtifacts[type] = item;
+            RuntimeServices.Log?.LogInfo($"[ArtifactSelfTest] loaded prefab type={type} path={path} name={item.name}");
+            return item;
+        }
+        return null;
     }
 
     internal static bool IsArtifactUnlocked(ItemType type)
@@ -278,7 +376,7 @@ internal static class ArtifactPatches
         var statuses = save!.itemOfPowerStatuses;
         if (InteropAccessor.IsAlive(statuses))
         {
-            foreach (var item in ClassicItems)
+            foreach (var item in ArtifactRosterModel.AllArtifacts)
                 if ((int)item < statuses.Length && save.GetRulerItemStatus(item).lockState == Player.LockState.Unlocked)
                     roster.MarkUnlocked(item);
         }
@@ -288,13 +386,26 @@ internal static class ArtifactPatches
 
     private static void RecordEquipment(ArtifactRosterModel roster, Player player, ItemType item)
     {
-        roster.SetActive(item);
-        player.equippedItemOfPower = item;
+        if (AbilityPatches.IsPlayerOne(player)) roster.SetActive(item);
+        if (!_recordingEquipment && player.equippedItemOfPower != item)
+        {
+            _recordingEquipment = true;
+            try
+            {
+                player.equippedItemOfPower = item;
+            }
+            finally
+            {
+                _recordingEquipment = false;
+            }
+        }
         var save = CampaignSaveData.current;
         if (!InteropAccessor.IsAlive(save)) return;
-        var appearance = save!.player1Appearance;
+        var playerTwo = AbilityPatches.IsPlayerTwo(player);
+        var appearance = playerTwo ? save!.player2Appearance : save!.player1Appearance;
         appearance.rulerItem = item;
-        save.player1Appearance = appearance;
+        if (playerTwo) save.player2Appearance = appearance;
+        else save.player1Appearance = appearance;
     }
 
     private static ItemAbility? FindHost(Player player)
@@ -358,6 +469,130 @@ internal static class ArtifactPatches
         ability._itemOfPower = null;
     }
 
+    /// <summary>
+    /// Keep the sandbox artifact host coherent after ruler and mount swaps, and recover an
+    /// animation/channel flag that can otherwise leave the artifact permanently unusable.
+    /// </summary>
+    internal static void TickSandboxArtifacts()
+    {
+        if (!RuntimeServices.IsInGameplay || !CampaignPatches.IsClassicBiomeActive() || !RulerPatches.IsSandboxContext())
+        {
+            ResetArtifactTick(int.MinValue);
+            return;
+        }
+
+        var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
+        if (scene != _artifactTickScene) ResetArtifactTick(scene);
+        if (Time.unscaledTime < _nextArtifactTickAt) return;
+        _nextArtifactTickAt = Time.unscaledTime + 2f;
+
+        var player = AbilityPatches.FindPlayerOne();
+        if (!InteropAccessor.IsAlive(player)) return;
+        var roster = ClassicRoster;
+        var host = FindHost(player!);
+        var activeItem = roster?.ActiveItem ?? ItemType.None;
+        if (!InteropAccessor.IsAlive(host) || (activeItem != ItemType.None &&
+            (!InteropAccessor.IsAlive(host!.CurrentItem) || host.CurrentItemType != activeItem)))
+        {
+            EnsurePlayerOneArtifactReady(player, createHost: true);
+            host = FindHost(player!);
+        }
+        if (!InteropAccessor.IsAlive(host)) return;
+
+        var currentType = ItemType.None;
+        var currentItemType = ItemType.None;
+        var running = false;
+        var channeling = false;
+        var cooldown = 0f;
+        var remaining = 0f;
+        var canCancel = false;
+        var failure = string.Empty;
+        try
+        {
+            currentType = host!.CurrentItemType;
+            var item = host.CurrentItem;
+            currentItemType = InteropAccessor.IsAlive(item) ? item.itemType : ItemType.None;
+            running = host._isAbilityAnimationRunning;
+            channeling = host._channelingStarted;
+            cooldown = InteropAccessor.IsAlive(item) && item.ItemCooldown > 0f ? item.ItemCooldown : 0f;
+            if (InteropAccessor.IsAlive(item))
+            {
+                var itemRemaining = item.CooldownRemaining();
+                remaining = itemRemaining >= 0f ? itemRemaining : Math.Max(0f, item._nextActivationTime - Time.timeSinceLevelLoad);
+            }
+            canCancel = host.CanCancel();
+        }
+        catch (Exception exception)
+        {
+            failure = exception.GetType().Name + ":" + exception.Message;
+        }
+
+        if (currentType != ItemType.None && currentItemType != currentType)
+            LogArtifactDefect(host!, $"item-mismatch current={currentType} actual={currentItemType} active={activeItem}");
+
+        var id = host!.GetInstanceID();
+        if (running || channeling)
+        {
+            if (!ArtifactStuckSince.TryGetValue(id, out var since)) ArtifactStuckSince[id] = Time.unscaledTime;
+            else if (Time.unscaledTime - since > 12f)
+            {
+                RuntimeServices.Log?.LogWarning(
+                    $"[ArtifactSelfTest] defect stuck item={currentType} running={running} channeling={channeling} " +
+                    $"seconds={Time.unscaledTime - since:0.0} canCancel={canCancel}");
+                try { host.CancelRulerAbility(); }
+                catch (Exception exception)
+                {
+                    RuntimeServices.Log?.LogWarning(
+                        $"[ArtifactSelfTest] cancel failed reason={exception.GetType().Name}:{exception.Message}");
+                }
+                if (host._isAbilityAnimationRunning) host._isAbilityAnimationRunning = false;
+                if (host._channelingStarted) host._channelingStarted = false;
+                ArtifactStuckSince[id] = Time.unscaledTime;
+            }
+        }
+        else ArtifactStuckSince.Remove(id);
+
+        var signature = $"{id}|{currentType}|{currentItemType}|{running}|{channeling}|{remaining > 0.001f}|{canCancel}|{failure}";
+        if (!ArtifactProbeLogs.Add(signature)) return;
+        RuntimeServices.Log?.LogInfo(
+            $"[ArtifactSelfTest] host item={currentType} actual={currentItemType} running={running} " +
+            $"channeling={channeling} cooldown={cooldown:0.###} remaining={remaining:0.###} " +
+            $"canCancel={canCancel} failure={(string.IsNullOrEmpty(failure) ? "none" : failure)}");
+
+        if (scene == _artifactTickScene && ArtifactProbeLogs.Add($"prefabs|{scene}"))
+        {
+            var missing = new List<ItemType>();
+            foreach (var type in ArtifactRosterModel.AllArtifacts)
+                if (!InteropAccessor.IsAlive(FindArtifactPrefab(type))) missing.Add(type);
+            RuntimeServices.Log?.LogInfo(
+                $"[ArtifactSelfTest] prefabs available={ArtifactRosterModel.AllArtifacts.Length - missing.Count}/" +
+                $"{ArtifactRosterModel.AllArtifacts.Length} missing=[{string.Join(",", missing)}]");
+            foreach (var item in Resources.FindObjectsOfTypeAll<ItemOfPower>())
+            {
+                if (!InteropAccessor.IsAlive(item)) continue;
+                RuntimeServices.Log?.LogInfo(
+                    $"[ArtifactSelfTest] loaded name={item.name} type={item.itemType} " +
+                    $"scene={(item.gameObject.scene.IsValid() ? item.gameObject.scene.name : "prefab")} " +
+                    $"template={ClassicBlockInjector.IsTemplateSource(item)} active={item.gameObject.activeInHierarchy}");
+            }
+        }
+    }
+
+    private static void LogArtifactDefect(ItemAbility ability, string detail)
+    {
+        var key = $"{ability.GetInstanceID()}|{detail}";
+        if (!ArtifactProbeLogs.Add(key)) return;
+        RuntimeServices.Log?.LogError($"[ArtifactSelfTest] defect host={ability.gameObject.name} {detail}");
+    }
+
+    private static void ResetArtifactTick(int scene)
+    {
+        _artifactTickScene = scene;
+        _nextArtifactTickAt = 0f;
+        ArtifactStuckSince.Clear();
+        ArtifactProbeLogs.Clear();
+    }
+
     /// <summary>同一组地块参与岛屿重建，已领取的奖励交由原版存档和交互门禁恢复。</summary>
     [HarmonyPatch(typeof(LevelLayout), nameof(LevelLayout.Generate), typeof(LevelConfig))]
     private static class ArtifactLayoutPatch
@@ -373,8 +608,10 @@ internal static class ArtifactPatches
                 ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.HeimdalItem, LevelBlockSide.Right);
                 ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.HelItem, LevelBlockSide.Right);
             }
-            ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.ChangeItemOfPowerShop,
-                LevelBlockSide.Left);
+            // 测试岛切换商店交给原版 ShopPlanner，扩建城墙后才由城堡队列原生摆放。
+            if (!ClassicBlockInjector.IsSandboxIsland(island))
+                ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.ChangeItemOfPowerShop,
+                    LevelBlockSide.Left);
         }
     }
 
@@ -410,12 +647,13 @@ internal static class ArtifactPatches
         private static void AfterReward(ItemOfPowerReward __instance, Player __0)
         {
             var item = __instance._rewardType;
-            if (ClassicRoster is not { } roster || !ClassicItems.Contains(item) || !AbilityPatches.IsPlayerOne(__0)) return;
+            if (ClassicRoster is not { } roster || !ClassicItems.Contains(item) ||
+                !AbilityPatches.IsManagedLocalPlayer(__0)) return;
             roster.MarkUnlocked(item);
             var save = CampaignSaveData.current;
             if (InteropAccessor.IsAlive(save)) save!.SetRulerItemLockState(item, Player.LockState.Unlocked);
             RecordEquipment(roster, __0, item);
-            EnsurePlayerOneArtifactReady(__0);
+            if (AbilityPatches.IsPlayerOne(__0)) EnsurePlayerOneArtifactReady(__0);
         }
 
         [HarmonyPatch(nameof(ItemOfPowerReward.CanPay), typeof(Player))]
@@ -457,6 +695,21 @@ internal static class ArtifactPatches
         {
             if (ClassicRoster is not { } roster) return;
             var player = AbilityPatches.ResolveRulerPlayer(__instance);
+
+            if (AbilityPatches.IsPlayerTwo(player))
+            {
+                if (__0 != ItemType.None && Array.IndexOf(ArtifactRosterModel.AllArtifacts, __0) >= 0)
+                {
+                    roster.MarkUnlocked(__0);
+                    var save = CampaignSaveData.current;
+                    if (InteropAccessor.IsAlive(save) &&
+                        save!.GetRulerItemStatus(__0).lockState != Player.LockState.Unlocked)
+                        save.SetRulerItemLockState(__0, Player.LockState.Unlocked);
+                }
+                RecordEquipment(roster, player!, __0);
+                return;
+            }
+
             if (!AbilityPatches.IsPlayerOne(player)) return;
 
             if (__0 == ItemType.None)
@@ -467,7 +720,7 @@ internal static class ArtifactPatches
             }
             else
             {
-                if (!ClassicItems.Contains(__0)) return;
+                if (Array.IndexOf(ArtifactRosterModel.AllArtifacts, __0) < 0) return;
                 if (!HasEquipped(__instance, __0) && InteropAccessor.SameNativeObject(FindHost(player!), __instance))
                     AttachPrefab(__instance, player!, __0);
                 if (!HasEquipped(__instance, __0)) return;
@@ -486,6 +739,12 @@ internal static class ArtifactPatches
     [HarmonyPatch(typeof(ChangeItemOfPowerShop))]
     private static class ChangeItemOfPowerShopPatch
     {
+        private sealed class ItemShopPayState
+        {
+            internal ItemType Item = ItemType.None;
+            internal Player? Player;
+        }
+
         [HarmonyPatch(nameof(ChangeItemOfPowerShop.Awake))]
         [HarmonyPostfix]
         private static void AfterAwake(ChangeItemOfPowerShop __instance)
@@ -504,34 +763,82 @@ internal static class ArtifactPatches
         {
             if (ClassicRoster is not { } roster) return true;
             RefreshChoices(__instance);
-            if (AbilityPatches.IsPlayerOne(__0) && roster.HasUnlocked(SelectedItem(__instance))) return true;
-            __result = false;
-            return false;
+            var selected = SelectedItem(__instance);
+            if (!AbilityPatches.IsManagedLocalPlayer(__0) || !roster.HasUnlocked(selected))
+            {
+                __result = false;
+                return false;
+            }
+
+            // Paying to re-equip the artifact that is already active spends the full price
+            // without changing anything. Let the native gate reject that case and only
+            // short-circuit the parts of native CanPay that depend on the vanilla roster.
+            var equipped = ItemType.None;
+            try { equipped = __0.equippedItemOfPower; } catch (Exception) { }
+            if (selected == equipped)
+            {
+                __result = false;
+                return false;
+            }
+            return true;
         }
 
         [HarmonyPatch(nameof(ChangeItemOfPowerShop.Pay))]
         [HarmonyPrefix]
-        private static bool BeforePay(ChangeItemOfPowerShop __instance, out ItemType __state)
+        private static bool BeforePay(ChangeItemOfPowerShop __instance, out ItemShopPayState __state)
         {
-            __state = ItemType.None;
+            __state = new ItemShopPayState();
             if (ClassicRoster is not { } roster) return true;
             var player = __instance.interactingPlayer;
             var selected = SelectedItem(__instance);
-            if (!AbilityPatches.IsPlayerOne(player) || !roster.HasUnlocked(selected)) return false;
-            EnsurePlayerOneArtifactReady(player, createHost: true);
-            __state = selected;
+            if (!AbilityPatches.IsManagedLocalPlayer(player))
+            {
+                RuntimeServices.Log?.LogWarning($"[ArtifactPatches] artifact pay skipped selected={selected} reason=not-managed-player");
+                return false;
+            }
+            if (!roster.HasUnlocked(selected))
+            {
+                RuntimeServices.Log?.LogWarning($"[ArtifactPatches] artifact pay skipped selected={selected} reason=not-unlocked");
+                return false;
+            }
+            if (selected == player!.equippedItemOfPower)
+            {
+                RuntimeServices.Log?.LogInfo($"[ArtifactPatches] artifact pay skipped selected={selected} reason=already-equipped");
+                return false;
+            }
+            EnsureArtifactReady(player, createHost: true);
+            __state.Item = selected;
+            __state.Player = player;
             return true;
         }
 
         [HarmonyPatch(nameof(ChangeItemOfPowerShop.Pay))]
         [HarmonyPostfix]
-        private static void AfterPay(ItemType __state)
+        private static void AfterPay(ItemShopPayState __state)
         {
-            if (__state == ItemType.None || ClassicRoster is not { } roster) return;
-            var player = AbilityPatches.FindPlayerOne();
-            if (!InteropAccessor.IsAlive(player) || FindHost(player!) is not { } ability || !InteropAccessor.IsAlive(ability)) return;
-            if (!HasEquipped(ability, __state)) EquipLocal(ability, player!, __state);
-            if (HasEquipped(ability, __state)) RecordEquipment(roster, player!, __state);
+            if (__state.Item == ItemType.None || ClassicRoster is not { } roster) return;
+            var player = __state.Player;
+            if (!InteropAccessor.IsAlive(player)) return;
+            EnsureArtifactReady(player, createHost: true);
+            if (FindHost(player!) is not { } ability || !InteropAccessor.IsAlive(ability))
+            {
+                RuntimeServices.Log?.LogWarning(
+                    $"[ArtifactPatches] artifact {__state.Item} equipped record only player={(AbilityPatches.IsPlayerTwo(player) ? "P2" : "P1")} reason=no-host");
+                RecordEquipment(roster, player!, __state.Item);
+                return;
+            }
+            if (!HasEquipped(ability, __state.Item)) EquipLocal(ability, player!, __state.Item);
+            if (HasEquipped(ability, __state.Item))
+            {
+                RecordEquipment(roster, player!, __state.Item);
+                RuntimeServices.Log?.LogInfo(
+                    $"[ArtifactPatches] {(AbilityPatches.IsPlayerTwo(player) ? "player2" : "player1")} equipped {__state.Item} through the artifact shop");
+            }
+            else
+            {
+                RuntimeServices.Log?.LogWarning(
+                    $"[ArtifactPatches] artifact {__state.Item} equip failed player={(AbilityPatches.IsPlayerTwo(player) ? "P2" : "P1")} current={ability.CurrentItemType}");
+            }
         }
 
         private static ItemType SelectedItem(ChangeItemOfPowerShop shop)
@@ -549,13 +856,15 @@ internal static class ArtifactPatches
             RestoreProgress(roster);
             var selected = SelectedItem(shop);
             // 原版轮播使用两个并行列表，空位为未解锁时提供安全的显示索引。
-            var choices = new List<(ItemType Item, SpriteRenderer Sprite)> { (ItemType.None, shop.itemNone) };
+            var choices = new List<(ItemType Item, SpriteRenderer Sprite)>();
             foreach (var data in shop.ItemsToShow)
             {
                 if (!InteropAccessor.IsAlive(data) || !roster.HasUnlocked(data.ItemType) ||
                     !InteropAccessor.IsAlive(data.SpriteRenderer) || choices.Exists(choice => choice.Item == data.ItemType)) continue;
                 choices.Add((data.ItemType, data.SpriteRenderer));
             }
+            // Put the empty artifact slot last so the shop never opens on a paid no-op.
+            if (InteropAccessor.IsAlive(shop.itemNone)) choices.Add((ItemType.None, shop.itemNone));
             if (choices.Count == shop._allItemsOfPower.Count &&
                 Enumerable.Range(0, choices.Count).All(i => choices[i].Item == shop._allItemsOfPower[i])) return;
             var items = new Il2CppSystem.Collections.Generic.List<ItemType>();
@@ -570,7 +879,12 @@ internal static class ArtifactPatches
                     data.SpriteRenderer.enabled = items.Contains(data.ItemType);
             shop._allItemsOfPower = items;
             shop._allSpriteRenderers = sprites;
-            shop.currentItemIndex = Math.Max(0, items.IndexOf(selected));
+            var selectedIndex = items.IndexOf(selected);
+            if (selectedIndex < 0) selectedIndex = 0;
+            if (selected == ItemType.None && items.Count > 1) selectedIndex = 0;
+            shop.currentItemIndex = Math.Max(0, selectedIndex);
+            RuntimeServices.Log?.LogInfo(
+                $"[ArtifactPatches] shop choices={string.Join(",", choices.Select(choice => choice.Item))} unlocked={roster.UnlockedItems.Count}");
         }
     }
 }

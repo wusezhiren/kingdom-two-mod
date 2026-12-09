@@ -12,3 +12,12 @@ obj/
 *.log
 .DS_Store
 Thumbs.db
+
+# 本地反编译、日志与实机自动化产物（不入库）
+.analysis/
+.tmp-*/
+.tools*/
+.patch.tmp
+.taskuser.txt
+ExpandedKingdom*/
+tools/
