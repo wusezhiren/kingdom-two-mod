@@ -8,12 +8,12 @@ using UnityEngine;
 namespace KingdomThreeIslands.Presenters;
 
 /// <summary>处理快捷键并协调遥测模型与 HUD 视图。</summary>
-public sealed class HudPresenter
+public sealed class HudPresenter : IModPresenter
 {
     private readonly ModConfig _config;
     private readonly HudTelemetryModel _telemetry;
     private readonly AbilitySlotManager _abilities;
-    private readonly HudOverlayView _view = new();
+    private readonly HudOverlayView _view;
     private bool _hudVisible = true;
     private bool _poiVisible = true;
     private bool _infiniteResourcesEnabled;
@@ -22,7 +22,13 @@ public sealed class HudPresenter
     private HudViewState _state = new();
 
     /// <summary>创建 HUD 协调器。</summary>
-    public HudPresenter(ModConfig config, HudTelemetryModel telemetry, AbilitySlotManager abilities) { _config = config; _telemetry = telemetry; _abilities = abilities; }
+    public HudPresenter(ModConfig config, HudTelemetryModel telemetry, AbilitySlotManager abilities, ModLocalizer localizer)
+    {
+        _config = config;
+        _telemetry = telemetry;
+        _abilities = abilities;
+        _view = new HudOverlayView(localizer);
+    }
     /// <summary>轮询键盘并更新 HUD 状态。</summary>
     public void Update()
     {

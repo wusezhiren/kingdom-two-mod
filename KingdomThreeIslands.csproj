@@ -12,5 +12,6 @@
   <ItemGroup>
     <Reference Include="$(BepInExCoreAssemblies)" Private="false" />
     <Reference Include="$(InteropAssemblies)" Private="false" />
+    <Content Include="Localization\Languages\**\*.json" CopyToOutputDirectory="PreserveNewest" Link="Localization\Languages\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

@@ -284,6 +284,7 @@ dotnet build KingdomThreeIslands.csproj -c Release -p:GameDir="<SteamLibrary>\st
 ### 3. 当前版本功能边界（Step 2.1 ~ Step 2.6 已完成编码）
 
 - **全地图/全 DLC 通用**：中文 HUD 显示日历、季节、经济、7 类人口、坐骑耐力、主城等级与科技和 POI 标记，并显示原生 `Q`/`W`/`E` 技能槽冷却。`F6` 开关 HUD，`F7` 开关 POI，键盘热键不影响手柄操作。
+- HUD 语言可在 `[Localization] Language` 选择 `Auto`、`SimplifiedChinese` 或 `English`；语言 JSON 随插件 DLL 放在 `Localization/Languages/`。`Auto` 按系统语言选择中英文。
 - **仅限经典战役（Classic / Oak & Birch）修改玩法与地图**：主城 0~7 级与科技门禁、第 2 岛多坐骑集中投放、三岛怪物池梯度、血月周期与拆门反扑、第 3 岛敌怪血量倍率、3 位君主的原版雕像解锁与金币切换、经典神器，以及狂战士药水屋、贤者和狂战士塔。已禁用 `F8` 免费切换君主。**所有 DLC 100% 保持原版玩法与地图生成不变。**
 
 ### 4. Windows 端实机验收清单

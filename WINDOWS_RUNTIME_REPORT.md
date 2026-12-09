@@ -104,6 +104,16 @@ Exception: System.NullReferenceException: Object reference not set to an instanc
 2. **分屏 P2 没有技能。** 当前 `IsPlayerOne` 明确拒绝 `playerId > 0`，只绑定 P1；P2 应保留原版技能。若经典生态的骑手/能力创建只覆盖 P1 坐骑，P2 可能根本没有对应能力组件。建议检查 `EnsureClassicSteedRiders` 是否也要处理 P2 的坐骑。
 3. **F6 不显示插件统计。** 日志显示 `HUD first draw` 已发生一次，说明绘制链路启动过；后续不显示更可能和分屏 `OnGUI` 的屏幕坐标/视口有关，而不是按键切换失败。建议在分屏下确认 `Screen.width/height` 与 P1 实际 viewport 是否一致。
 
+## 本地化基础设施与 Windows 运行验证（2026-12-09）
+
+接入独立进度仓库、本地化资源、可组合 Presenter 生命周期和插件初始化失败清理。HUD 主面板、人口与兵种、坐骑状态、主城科技、POI、能力状态及 P2 分屏面板均使用语言目录。`[Localization] Language` 支持 `Auto`、`SimplifiedChinese` 和 `English`；本轮只验证中文显示，不进行英文版实测。
+
+**构建与部署。** Release 构建通过，0 个错误，保留 1 条既有 `MSB3246` 引用警告。Windows 游戏目录部署的 DLL SHA-256 为 `D74134DD20C53EDF8822C07D959D9E3752D9903F1B427B7EF5E2B93461FFAA99`，与构建产物一致。部署前 DLL 保存在 `BepInEx/plugins/KingdomThreeIslands.dll.bak-20261209-complete-hud-localization`。
+
+**运行结果。** 2026-12-09 16:03 的 `BepInEx/LogOutput.log` 显示插件以 `Language=SimplifiedChinese` 成功初始化；已有存档进入游戏，HUD 首次绘制成功，日志报告 `font=LegacyRuntime cjkSupported=True`。用户确认游戏内文字正常。未发现插件初始化失败、本地化资源加载失败、`[Error]` 或 `[Fatal]` 记录。
+
+**待跟进警告。** 地图注入仍有多项 `NoSafeGap`，另有 `LevelBlock.ComputeDimensions()` 的 `ArgumentOutOfRangeException` 被尺寸回退逻辑捕获；当前岛屿部分额外地块未放置。君主外观重绑流程还出现两条 `NullReferenceException` 警告，堆栈涉及 `AnubisStatueSpawner` / `Player.GetAppearance()`。以上均未阻止插件初始化或 HUD 绘制，应作为独立问题继续调查。
+
 ### 已定位的独立错误
 
 `BerserkerPatches.QueuePotionShop` 调用 `planner.QueueNewShopForPlacement(PotionShop, default)`。补查发现这里有两处独立的互操作问题。调用点向接受 `Il2CppSystem.Nullable<Side>` 的方法传入托管空引用，Harmony 也挂钩了两个包含该参数的原生方法。日志中的 `System.Buffer.Memmove` 出现在原生到托管跳板，说明单独修正调用点仍会留下跳板风险。 [BerserkerPatches.cs](src/Patches/BerserkerPatches.cs) · [CampaignPatches.cs](src/Patches/CampaignPatches.cs)

@@ -16,6 +16,8 @@ public static class RuntimeServices
     public static EnemyScalingModel? EnemyScaling { get; private set; }
     public static AbilitySlotManager? Abilities { get; private set; }
     public static InteropAccessor? Interop { get; private set; }
+    public static ModProgressStore? Progress { get; private set; }
+    public static ModLocalizer? Localizer { get; private set; }
     public static bool IsInGameplay { get; set; }
     internal static bool IsIsland1SandboxEnabled => Config?.EnableIsland1Sandbox.Value == true;
     internal static bool IsInfiniteResourcesEnabled { get; set; }
@@ -39,7 +41,7 @@ public static class RuntimeServices
     /// <summary>设置补丁所需的共享服务引用。</summary>
     public static void Initialize(ManualLogSource log, ModConfig config, CampaignIslandModel campaign,
         BloodMoonModel bloodMoon, EnemyWavePoolModel enemyWavePool, BerserkerModel berserkers, EnemyScalingModel enemyScaling,
-        AbilitySlotManager abilities, InteropAccessor interop)
+        AbilitySlotManager abilities, InteropAccessor interop, ModProgressStore progress, ModLocalizer localizer)
     {
         Log = log;
         Config = config;
@@ -50,5 +52,23 @@ public static class RuntimeServices
         EnemyScaling = enemyScaling;
         Abilities = abilities;
         Interop = interop;
+        Progress = progress;
+        Localizer = localizer;
+    }
+
+    public static void Clear()
+    {
+        Log = null;
+        Config = null;
+        Campaign = null;
+        BloodMoon = null;
+        EnemyWavePool = null;
+        Berserkers = null;
+        EnemyScaling = null;
+        Abilities = null;
+        Interop = null;
+        Progress = null;
+        Localizer = null;
+        ResetGameplayState();
     }
 }

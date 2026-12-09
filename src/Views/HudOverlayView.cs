@@ -1,4 +1,5 @@
 using KingdomThreeIslands.Models;
+using KingdomThreeIslands.Core;
 using UnityEngine;
 
 namespace KingdomThreeIslands.Views;
@@ -6,11 +7,14 @@ namespace KingdomThreeIslands.Views;
 /// <summary>使用纯 IMGUI 绘制状态快照，不访问游戏业务对象。</summary>
 public sealed class HudOverlayView
 {
+    private readonly ModLocalizer _localizer;
     private static GUIStyle? _labelStyle;
     private bool _loggedStyleFailure;
     private bool _loggedFirstDraw;
     private bool _loggedFirstSplitscreenDraw;
     private bool _loggedFirstSplitscreenP2Draw;
+
+    public HudOverlayView(ModLocalizer localizer) => _localizer = localizer;
 
     /// <summary>根据 HUD 状态绘制日历、经济、技能与点位信息。</summary>
     public void Draw(HudViewState state, float scale, Action<string>? onDiagnostic = null)
@@ -54,19 +58,24 @@ public sealed class HudOverlayView
             GUI.color = Color.white;
             if (state.IsSplitscreen)
                 labelStyle.fontSize = Math.Max(1, Mathf.RoundToInt(prevFontSize * scale));
-            var resourcesLabel = state.InfiniteResourcesEnabled ? "  [F10无限资源/耐力]" : string.Empty;
+            var resourcesLabel = state.InfiniteResourcesEnabled ? "  [F10 " + _localizer.Get("hud.resources") + "]" : string.Empty;
             GUI.backgroundColor = new Color(0.05f, 0.06f, 0.07f, 0.92f);
             GUI.Box(ScaledRect(12, state.IsSplitscreen ? 10 : 12, 420, state.IsSplitscreen ? 172 : 176, scale), string.Empty);
             GUI.backgroundColor = Color.white;
-            GUI.Label(ScaledRect(22, 18, 398, 26, scale), $"第{state.Calendar.TotalDay}天 | 第{state.Calendar.IslandIndex + 1}岛 | {FormatSeason(state.Calendar.Season)} | 血月倒计时 {state.Calendar.DaysUntilBloodMoon}天", labelStyle);
-            GUI.Label(ScaledRect(22, 43, 398, 26, scale), $"金币 {state.Economy.Coins}  宝石 {state.Economy.Gems}  银行 {state.Economy.Bank} (+{state.Economy.EstimatedInterest}){resourcesLabel}", labelStyle);
-            GUI.Label(ScaledRect(22, 68, 398, 26, scale), $"平民 {state.Economy.Civilians}  工匠 {state.Economy.Craftsmen}  弓手 {state.Economy.Archers}  农夫 {state.Economy.Farmers}  骑士 {state.Economy.Knights}", labelStyle);
-            GUI.Label(ScaledRect(22, 93, 398, 26, scale), $"长矛 {state.Economy.Spearmen}  狂战 {state.Economy.Berserkers}  坐骑 {state.Steed.Current:0}/{state.Steed.Maximum:0} {(state.Steed.IsPanting ? "喘息" : state.Steed.IsRecovering ? "恢复中" : "")}", labelStyle);
-            GUI.Label(ScaledRect(22, 118, 398, 26, scale), $"主城 {state.Calendar.CastleLevel}级 | 科技 {state.Calendar.TechAgeLabel}", labelStyle);
+            GUI.Label(ScaledRect(22, 18, 398, 26, scale), _localizer.Get("hud.day_island", state.Calendar.TotalDay,
+                state.Calendar.IslandIndex + 1, FormatSeason(state.Calendar.Season), state.Calendar.DaysUntilBloodMoon), labelStyle);
+            GUI.Label(ScaledRect(22, 43, 398, 26, scale), _localizer.Get("hud.economy", state.Economy.Coins,
+                state.Economy.Gems, state.Economy.Bank, state.Economy.EstimatedInterest, resourcesLabel), labelStyle);
+            GUI.Label(ScaledRect(22, 68, 398, 26, scale), _localizer.Get("hud.population", state.Economy.Civilians,
+                state.Economy.Craftsmen, state.Economy.Archers, state.Economy.Farmers, state.Economy.Knights), labelStyle);
+            GUI.Label(ScaledRect(22, 93, 398, 26, scale), _localizer.Get("hud.military", state.Economy.Spearmen,
+                state.Economy.Berserkers, state.Steed.Current.ToString("0"), state.Steed.Maximum.ToString("0"), SteedStatus(state.Steed)), labelStyle);
+            GUI.Label(ScaledRect(22, 118, 398, 26, scale), _localizer.Get("hud.castle_tech", state.Calendar.CastleLevel,
+                TranslateTechAge(state.Calendar.TechAgeLabel)), labelStyle);
             if (state.Calendar.Tonight != BloodMoonType.None)
             {
                 GUI.color = new Color(1f, 0.45f, 0.45f, 1f);
-                GUI.Label(ScaledRect(22, 143, 398, 26, scale), $"警告：今晚{FormatBloodMoon(state.Calendar.Tonight)}来袭", labelStyle);
+                GUI.Label(ScaledRect(22, 143, 398, 26, scale), _localizer.Get("hud.warning", FormatBloodMoon(state.Calendar.Tonight)), labelStyle);
                 GUI.color = Color.white;
             }
 
@@ -103,7 +112,8 @@ public sealed class HudOverlayView
                     var isLeft = marker.DeltaX < 0;
                     var x = isLeft ? (state.IsSplitscreen ? 442f : 12f) : Screen.width / scale - 190f;
                     var y = state.IsSplitscreen ? 10f + (isLeft ? leftRow++ : rightRow++) * 24f : (isLeft ? 196 : 8) + i * 25;
-                    GUI.Label(ScaledRect(x, y, 180, 26, scale), $"{(isLeft ? "◄" : "►")} {marker.Label} {marker.Distance:0}米", labelStyle);
+                    GUI.Label(ScaledRect(x, y, 180, 26, scale), _localizer.Get("hud.poi", isLeft ? "◄" : "►",
+                        TranslatePoi(marker.Label), marker.Distance.ToString("0")), labelStyle);
                 }
             }
         }
@@ -131,16 +141,16 @@ public sealed class HudOverlayView
         }
     }
 
-    private static void DrawPlayerTwo(PlayerTwoHudViewData p2, bool showPoi, float origin, float scale, GUIStyle style)
+    private void DrawPlayerTwo(PlayerTwoHudViewData p2, bool showPoi, float origin, float scale, GUIStyle style)
     {
         GUI.backgroundColor = new Color(0.05f, 0.06f, 0.07f, 0.92f);
         GUI.Box(ScaledRectOffset(12, 0, 320, 58, scale, origin), string.Empty);
         GUI.backgroundColor = Color.white;
-        GUI.Label(ScaledRectOffset(22, 6, 300, 26, scale, origin), $"P2 | 金币 {p2.Coins}  宝石 {p2.Gems}", style);
+        GUI.Label(ScaledRectOffset(22, 6, 300, 26, scale, origin), _localizer.Get("hud.player_two", p2.Coins, p2.Gems), style);
         var steed = p2.Steed;
         var stamina = p2.HasSteed
-            ? $"坐骑 {steed.Current:0}/{steed.Maximum:0} {(steed.IsPanting ? "喘息" : steed.IsRecovering ? "恢复中" : "")}"
-            : "坐骑 无";
+            ? _localizer.Get("hud.steed", steed.Current.ToString("0"), steed.Maximum.ToString("0"), SteedStatus(steed))
+            : _localizer.Get("hud.steed_none");
         GUI.Label(ScaledRectOffset(22, 31, 300, 26, scale, origin), stamina, style);
         DrawAbility(p2.RulerAbility, 12, 64, 156, scale, origin, style);
         if (p2.SteedAbility.IsEquipped) DrawAbility(p2.SteedAbility, 176, 64, 156, scale, origin, style);
@@ -157,11 +167,11 @@ public sealed class HudOverlayView
             if (origin + (y + 26f) * scale > Screen.height) continue;
             var x = isLeft ? 342f : Screen.width / scale - 190f;
             GUI.Label(ScaledRectOffset(x, y, 180f, 26f, scale, origin),
-                $"{(isLeft ? "◄" : "►")} {marker.Label} {marker.Distance:0}米", style);
+                _localizer.Get("hud.poi", isLeft ? "◄" : "►", TranslatePoi(marker.Label), marker.Distance.ToString("0")), style);
         }
     }
 
-    private static void DrawAbility(AbilitySlotSnapshot slot, float x, float y, float width, float scale, float origin,
+    private void DrawAbility(AbilitySlotSnapshot slot, float x, float y, float width, float scale, float origin,
         GUIStyle style)
     {
         GUI.backgroundColor = new Color(0.10f, 0.12f, 0.14f, 0.92f);
@@ -182,34 +192,91 @@ public sealed class HudOverlayView
 
     private static Rect ScaledRect(float x, float y, float width, float height, float scale) => new(x * scale, y * scale, width * scale, height * scale);
 
-    private static string FormatSeason(SeasonType season) => season switch
+    private string FormatSeason(SeasonType season) => _localizer.Get(season switch
     {
-        SeasonType.Spring => "春",
-        SeasonType.Summer => "夏",
-        SeasonType.Autumn => "秋",
-        SeasonType.Winter => "冬",
-        _ => "无"
-    };
+        SeasonType.Spring => "season.spring",
+        SeasonType.Summer => "season.summer",
+        SeasonType.Autumn => "season.autumn",
+        SeasonType.Winter => "season.winter",
+        _ => "season.spring"
+    });
 
-    private static string FormatBloodMoon(BloodMoonType bloodMoon) => bloodMoon switch
+    private string FormatBloodMoon(BloodMoonType bloodMoon) => _localizer.Get(bloodMoon switch
     {
-        BloodMoonType.Periodic => "周期血月",
-        BloodMoonType.Retaliation => "反扑血月",
-        _ => "血月"
-    };
+        BloodMoonType.Periodic => "bloodmoon.red",
+        BloodMoonType.Retaliation => "bloodmoon.green",
+        _ => "bloodmoon.blue"
+    });
 
-    private static string FormatAbilityLabel(AbilitySlotSnapshot slot)
+    private string FormatAbilityLabel(AbilitySlotSnapshot slot)
     {
         var fallbackName = slot.Slot switch
         {
-            AbilitySlotType.CharacterQ => "人物",
-            AbilitySlotType.SteedW => "坐骑",
-            _ => "神器"
+            AbilitySlotType.CharacterQ => _localizer.Get("ability.character"),
+            AbilitySlotType.SteedW => _localizer.Get("ability.steed"),
+            _ => _localizer.Get("ability.artifact")
         };
-        var slotName = string.IsNullOrWhiteSpace(slot.AbilityName) ? fallbackName : slot.AbilityName;
-        var status = !slot.IsEquipped ? "无" : slot.IsActive ? "激活" : slot.CooldownRemaining <= 0.05f ? "就绪" : $"{slot.CooldownRemaining:0.0}秒";
-        return $"{slot.KeyLabel} {slotName} {status}";
+        var slotName = string.IsNullOrWhiteSpace(slot.AbilityName) ? fallbackName : TranslateAbilityName(slot.AbilityName);
+        var status = !slot.IsEquipped ? _localizer.Get("ability.empty") : slot.IsActive ? _localizer.Get("ability.active") :
+            slot.CooldownRemaining <= 0.05f ? _localizer.Get("ability.ready") : _localizer.Get("ability.cooldown", slot.CooldownRemaining.ToString("0.0"));
+        return _localizer.Get("ability.label", slot.KeyLabel, slotName, status);
     }
+
+    private string SteedStatus(SteedStaminaViewData steed) => steed.IsPanting ? _localizer.Get("steed.panting") :
+        steed.IsRecovering ? _localizer.Get("steed.recovering") : string.Empty;
+
+    private string TranslateTechAge(string value) => value switch
+    {
+        "无" => _localizer.Get("tech.none"),
+        "木" => _localizer.Get("tech.wood"),
+        "石" => _localizer.Get("tech.stone"),
+        "铁" => _localizer.Get("tech.iron"),
+        _ => value
+    };
+
+    private string TranslateAbilityName(string value) => value switch
+    {
+        "冰霜" => _localizer.Get("ability.frost"),
+        "蝠群" => _localizer.Get("ability.bats"),
+        "战吼" => _localizer.Get("ability.war_cry"),
+        "幻象" => _localizer.Get("ability.illusion"),
+        "扇翅" => _localizer.Get("ability.wing_blast"),
+        "喷火" => _localizer.Get("ability.fire_breath"),
+        "冲锋" => _localizer.Get("ability.charge"),
+        "烈焰" => _localizer.Get("ability.flame"),
+        "撞击" => _localizer.Get("ability.ram"),
+        "疾驰" => _localizer.Get("ability.sprint"),
+        "产币" => _localizer.Get("ability.coin_drop"),
+        "雷锤" => _localizer.Get("ability.thors_hammer"),
+        "号角" => _localizer.Get("ability.horn"),
+        "海拉" => _localizer.Get("ability.hel"),
+        "洛基" => _localizer.Get("ability.loki"),
+        "锻锤" => _localizer.Get("ability.hephaestus_hammer"),
+        "神杖" => _localizer.Get("ability.hermes_staff"),
+        "神弓" => _localizer.Get("ability.artemis_bow"),
+        "蛇盾" => _localizer.Get("ability.medusa_shield"),
+        "日杖" => _localizer.Get("ability.staff_of_ra"),
+        "亡书" => _localizer.Get("ability.book_of_dead"),
+        "连枷" => _localizer.Get("ability.flail"),
+        "月杖" => _localizer.Get("ability.scepter"),
+        "神器" => _localizer.Get("ability.artifact"),
+        _ => value
+    };
+
+    private string TranslatePoi(string value) => value switch
+    {
+        "雕像" => _localizer.Get("poi.statue"),
+        "坐骑" => _localizer.Get("poi.steed"),
+        "宝箱" => _localizer.Get("poi.chest"),
+        "力量之石" => _localizer.Get("poi.power_stone"),
+        "神器" => _localizer.Get("poi.artifact"),
+        "君主雕像" => _localizer.Get("poi.ruler_statue"),
+        "换君主神龛" => _localizer.Get("poi.ruler_shrine"),
+        "贤者小屋" => _localizer.Get("poi.hermit"),
+        "采石场" => _localizer.Get("poi.quarry"),
+        "铁矿场" => _localizer.Get("poi.iron_mine"),
+        _ => value
+    };
 
     /// <summary>在 IMGUI 标签样式可用时惰性缓存样式。</summary>
     private static bool TryEnsureStyles()

@@ -27,6 +27,7 @@ public sealed class ModConfig
     public ConfigEntry<KeyCode> SlotWKey { get; }
     public ConfigEntry<KeyCode> SlotEKey { get; }
     public ConfigEntry<bool> EnableExperimentalSlotTrigger { get; }
+    public ConfigEntry<string> Language { get; }
 
     /// <summary>从 BepInEx 配置文件绑定全部设置项。</summary>
     public ModConfig(ConfigFile file)
@@ -53,5 +54,6 @@ public sealed class ModConfig
         SlotEKey = file.Bind("Abilities", "SlotEKey", KeyCode.E, "Artifact ability slot key.");
         EnableExperimentalSlotTrigger = file.Bind("Abilities", "EnableExperimentalSlotTrigger", true,
             "Legacy setting retained for existing configurations. W and E are enabled during gameplay when ability input is available.");
+        Language = file.Bind("Localization", "Language", "Auto", "HUD language: Auto, SimplifiedChinese, or English.");
     }
 }
