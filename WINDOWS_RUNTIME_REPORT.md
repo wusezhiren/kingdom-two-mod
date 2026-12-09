@@ -168,3 +168,53 @@ Windows 实机复验待执行。
 - 分别加载此前缺块的经典第 1、2 岛旧档。检查 `phase=Backfill`、建筑交互和与城墙、传送门等设施的间距，保存后重读确认无重复。覆盖神器、君主已解锁和第 3 岛火贤者补位条件。检查旧的五条缺块告警及构造、加卸载异常。
 - 覆盖进岛、换马、付费切君主和 P2 加入、离开、重加。检查 P1 Q/W/E 和 P2 原生输入及技能特效，并核对可能出现的 `Player.RebindClassicRuler.<step>` 诊断。
 - 在经典战役及 Dead Lands 或 Norse Lands 分屏中分别增减 P1、P2 金币和宝石，让 P2 骑乘、疾跑并施放两个技能。核对个人余额、耐力、激活和冷却显示。测试 F6 同步显隐、F7 独立控制 POI、缩小窗口和退出分屏，并核对 `HUD splitscreen P2 first draw`。复验 DLC 原版玩法与钱包。
+
+
+## 第 1 岛沙盒模式导致加载卡死（2026-12-09 续）
+
+新测试分支 `feat/test-island1-sandbox` 默认开启 `EnableIsland1Sandbox=true`，会把完整坐骑沙盒阵容集中注入经典第 1 岛。实测进入地图生成后卡在加载场景，游戏未崩溃，但无法进入关卡。
+
+### BepInEx 日志
+
+- 插件加载正常，曾进入 `island=1 day=2 poi=19`，分屏 HUD 也完成首绘。
+- 沙盒生成阶段 `method=AddBlock` 共 25 条，`dimensions=Fallback` 共 6 条，覆盖全部 6 种坐骑及多座雕像、隐士屋、矿场、采石场、神器、商店。
+- `LogOutput.log` 最后停在：
+
+```text
+[Info   :KingdomThreeIslands] HUD waiting for gameplay: scene=-105394 playerActive=False hasSave=True directorPlaying=False
+```
+
+`LogOutput.log` 自 12:44:32 起不再更新；进程仍响应，CPU 持续占用。
+
+### Unity Player.log（游戏侧异常）
+
+路径 `C:\Users\yjh_1\AppData\LocalLow\noio\KingdomTwoCrowns\Player.log`
+
+地图生成阶段：
+
+```text
+Got bad data for: Tower   Level.cs:632
+Index was outside the bounds of the array.  Level.cs:633
+Level.AddScatteredObjects(...)
+Level.GenerateInternal(...)
+```
+
+关卡加载完成后：
+
+```text
+IndexOutOfRangeException: Index was outside the bounds of the array.
+  at Kingdom.SetupPlayerIDs ()   Kingdom.cs:1182
+  at Kingdom.OnLevelLoaded ()    Kingdom.cs:1241
+  at Managers.OnLevelLoaded (...)
+  at ProgramDirector+<_Run>d__29.MoveNext ()
+```
+
+### 判断
+
+新增的“第 1 岛沙盒全量注入”把过多方块/对象塞进经典第 1 岛，触发游戏原生 `Level.GenerateInternal` / `Kingdom.SetupPlayerIDs()` 数组越界，加载流程卡死。这是开发侧逻辑问题，不是 Windows 平台问题。
+
+### 建议
+
+- 缩小第 1 岛沙盒注入的方块集合，或分批投放，避免单场景对象数超出游戏原生假设。
+- 排查 `SetupPlayerIDs` 越界是否与注入的君主雕像、坐骑、商店数量或玩家 ID 分配有关。
+- 提供 `EnableIsland1Sandbox=false` 的对照组，确认关闭沙盒后能正常加载，从而锁定根因。
