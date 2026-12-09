@@ -44,6 +44,8 @@ public readonly struct PoiMarkerViewData { public string Label { get; init; } pu
 /// <summary>分屏第二位玩家的独立统计。</summary>
 public readonly struct PlayerTwoHudViewData
 {
+    public PlayerTwoHudViewData() { }
+
     public bool IsAvailable { get; init; }
     public int Coins { get; init; }
     public int Gems { get; init; }
@@ -51,6 +53,7 @@ public readonly struct PlayerTwoHudViewData
     public SteedStaminaViewData Steed { get; init; }
     public AbilitySlotSnapshot RulerAbility { get; init; }
     public AbilitySlotSnapshot SteedAbility { get; init; }
+    public IReadOnlyList<PoiMarkerViewData> PointsOfInterest { get; init; } = Array.Empty<PoiMarkerViewData>();
 }
 
 /// <summary>视图使用的完整 HUD 快照。</summary>

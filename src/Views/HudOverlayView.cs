@@ -54,7 +54,7 @@ public sealed class HudOverlayView
             GUI.color = Color.white;
             if (state.IsSplitscreen)
                 labelStyle.fontSize = Math.Max(1, Mathf.RoundToInt(prevFontSize * scale));
-            var resourcesLabel = state.InfiniteResourcesEnabled ? "  [F10无限资源]" : string.Empty;
+            var resourcesLabel = state.InfiniteResourcesEnabled ? "  [F10无限资源/耐力]" : string.Empty;
             GUI.backgroundColor = new Color(0.05f, 0.06f, 0.07f, 0.92f);
             GUI.Box(ScaledRect(12, state.IsSplitscreen ? 10 : 12, 420, state.IsSplitscreen ? 172 : 176, scale), string.Empty);
             GUI.backgroundColor = Color.white;
@@ -83,7 +83,7 @@ public sealed class HudOverlayView
                 var p2OriginPx = Mathf.Ceil(Screen.height * 0.5f + 10f);
                 if (p2OriginPx + 92f * scale <= Screen.height)
                 {
-                    DrawPlayerTwo(state.PlayerTwo, p2OriginPx, scale, labelStyle);
+                    DrawPlayerTwo(state.PlayerTwo, state.ShowPoi, p2OriginPx, scale, labelStyle);
                     if (!_loggedFirstSplitscreenP2Draw)
                     {
                         _loggedFirstSplitscreenP2Draw = true;
@@ -131,7 +131,7 @@ public sealed class HudOverlayView
         }
     }
 
-    private static void DrawPlayerTwo(PlayerTwoHudViewData p2, float origin, float scale, GUIStyle style)
+    private static void DrawPlayerTwo(PlayerTwoHudViewData p2, bool showPoi, float origin, float scale, GUIStyle style)
     {
         GUI.backgroundColor = new Color(0.05f, 0.06f, 0.07f, 0.92f);
         GUI.Box(ScaledRectOffset(12, 0, 320, 58, scale, origin), string.Empty);
@@ -144,6 +144,21 @@ public sealed class HudOverlayView
         GUI.Label(ScaledRectOffset(22, 31, 300, 26, scale, origin), stamina, style);
         DrawAbility(p2.RulerAbility, 12, 64, 156, scale, origin, style);
         if (p2.SteedAbility.IsEquipped) DrawAbility(p2.SteedAbility, 176, 64, 156, scale, origin, style);
+
+        if (!showPoi || p2.PointsOfInterest is not { Count: > 0 } markers) return;
+        var leftRow = 0;
+        var rightRow = 0;
+        for (var i = 0; i < Math.Min(6, markers.Count); i++)
+        {
+            var marker = markers[i];
+            var isLeft = marker.DeltaX < 0f;
+            var row = isLeft ? leftRow++ : rightRow++;
+            var y = row * 24f;
+            if (origin + (y + 26f) * scale > Screen.height) continue;
+            var x = isLeft ? 342f : Screen.width / scale - 190f;
+            GUI.Label(ScaledRectOffset(x, y, 180f, 26f, scale, origin),
+                $"{(isLeft ? "◄" : "►")} {marker.Label} {marker.Distance:0}米", style);
+        }
     }
 
     private static void DrawAbility(AbilitySlotSnapshot slot, float x, float y, float width, float scale, float origin,

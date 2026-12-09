@@ -405,7 +405,9 @@ internal static class BerserkerPatches
     internal static bool CanPlaceFireHermit(int island, bool fromSave)
     {
         var model = RuntimeServices.Berserkers;
-        if (model is null || island is not (1 or 2)) return false;
+        if (!CampaignPatches.IsClassicBiomeActive() || model is null) return false;
+        var sandbox = ClassicBlockInjector.IsSandboxIsland(island);
+        if (!sandbox && island is not (1 or 2)) return false;
         if (island == 1 && model.HermitIsland == 2) return false;
         if (island == 1 && !fromSave) return true;
 
@@ -414,8 +416,9 @@ internal static class BerserkerPatches
             save.hermitStatuses.Length <= (int)HermitType.Fire) return false;
         var status = save.GetHermitStatus(HermitType.Fire);
         return status.position == Hermit.HermitPosition.GemLocked &&
-            (island == 1 || (model.HermitIsland != 1 && status.land != 1 &&
-                !IslandSaveContainsFireHermit(save.GetIsland(1))));
+            (sandbox ? !IslandSaveContainsFireHermit(save.GetIsland(island))
+                : island == 1 || (model.HermitIsland != 1 && status.land != 1 &&
+                    !IslandSaveContainsFireHermit(save.GetIsland(1))));
     }
 
     private static bool IslandSaveContainsFireHermit(IslandSaveData? island)

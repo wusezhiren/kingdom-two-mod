@@ -20,6 +20,7 @@ public sealed class HudTelemetryModel
     private float _nextPoiScanRefresh;
     private float _nextOptionalSingletonRefresh;
     private float _nextAbilityRefresh;
+    private float _nextStaminaRestore;
     private bool _wasHudVisible;
     private bool _wasShowPoi;
     private bool _needsFullSnapshot;
@@ -109,6 +110,15 @@ public sealed class HudTelemetryModel
             _cached = CaptureWorld(showPoi, hudVisible, now, poiJustShown, isSplitscreen ?? DetectSplitscreen());
             _nextRefresh = now + baseInterval;
             return _cached;
+        }
+
+        if (_infiniteResourcesEnabled && now >= _nextStaminaRestore && !AbilityPatches.IsCoopTransitioning &&
+            CampaignPatches.IsClassicBiomeActive() && SceneManager.GetActiveScene().handle == _cachedSceneHandle)
+        {
+            _nextStaminaRestore = now + 0.1f;
+            RestorePlayerStamina(_cachedPlayer, _lastSteedId, _observedMaxSteedStamina);
+            if (isSplitscreen == true)
+                RestorePlayerStamina(AbilityPatches.FindPlayerTwo(), _lastP2SteedId, _observedMaxP2SteedStamina);
         }
 
         if (!hudVisible || !_cached.IsInGameplay || now < _nextAbilityRefresh) return _cached;
@@ -280,7 +290,7 @@ public sealed class HudTelemetryModel
                 : null;
         var bank = Math.Max(0, _cachedBanker?._stashedCoins ?? 0);
         var interest = bank < 3 ? 0 : Math.Min(8, (int)Math.Ceiling(bank * 0.07d));
-        if (isSplitscreen) CapturePlayerTwo(playerTwo, refreshOptionalSingletons);
+        if (isSplitscreen) CapturePlayerTwo(playerTwo, refreshOptionalSingletons, showPoi);
         if (now >= _nextAbilityRefresh) RefreshAbilities(now);
 
         var snapshot = new HudViewState
@@ -342,6 +352,7 @@ public sealed class HudTelemetryModel
         _nextPoiScanRefresh = now + 1.5f;
         _nextOptionalSingletonRefresh = now + 2f;
         _nextAbilityRefresh = 0f;
+        _nextStaminaRestore = 0f;
         _cachedPlayer = null;
         _cachedDirector = null;
         _cachedWallet = null;
@@ -372,24 +383,34 @@ public sealed class HudTelemetryModel
     {
         IsInGameplay = inGameplay ?? _cached.IsInGameplay,
         IsSplitscreen = isSplitscreen,
-        PlayerTwo = isSplitscreen ? _cachedPlayerTwoState : default,
+        PlayerTwo = isSplitscreen ? _cachedPlayerTwoState with
+        {
+            PointsOfInterest = showPoi
+                ? _cachedPlayerTwoState.PointsOfInterest ?? Array.Empty<PoiMarkerViewData>()
+                : Array.Empty<PoiMarkerViewData>()
+        } : default,
         InfiniteResourcesEnabled = _infiniteResourcesEnabled,
         ShowPoi = showPoi,
         Calendar = _cached.Calendar,
         Economy = _cached.Economy,
         Steed = _cached.Steed,
         Abilities = _cachedAbilities,
-        PointsOfInterest = _cached.PointsOfInterest
+        PointsOfInterest = showPoi ? _cached.PointsOfInterest : Array.Empty<PoiMarkerViewData>()
     };
 
     private void SyncInfiniteResources(Player? activePlayer, Player? playerTwo, bool enabled)
     {
+        enabled = enabled && CampaignPatches.IsClassicBiomeActive();
+        RuntimeServices.IsInfiniteResourcesEnabled = enabled;
         // InfiniteMoney 是原版的全局开关，实际金币和宝石余额仍按各自钱包补齐。
         if (enabled || _infiniteResourcesEnabled) Wallet.InfiniteMoney = enabled;
         _infiniteResourcesEnabled = enabled;
         if (!enabled) return;
+        _nextStaminaRestore = Time.unscaledTime + 0.1f;
+        RestorePlayerStamina(activePlayer, _lastSteedId, _observedMaxSteedStamina);
+        RestorePlayerStamina(playerTwo, _lastP2SteedId, _observedMaxP2SteedStamina);
         if (InteropAccessor.IsAlive(activePlayer) && InteropAccessor.IsAlive(activePlayer!.wallet)) Refill(activePlayer.wallet);
-        if (InteropAccessor.IsAlive(playerTwo) && InteropAccessor.IsAlive(playerTwo!.wallet)) Refill(playerTwo.wallet);
+        if (IsActive(playerTwo) && InteropAccessor.IsAlive(playerTwo!.wallet)) Refill(playerTwo.wallet);
 
         static void Refill(Wallet wallet)
         {
@@ -406,6 +427,27 @@ public sealed class HudTelemetryModel
                 if (headroom > 0) wallet.SetCurrency(currency, current + Math.Min(target - current, headroom));
             }
         }
+    }
+
+    private static void RestorePlayerStamina(Player? player, int? observedSteedId, float observedMax)
+    {
+        if (!IsActive(player)) return;
+        var steed = player!.steed;
+        if (!IsActive(steed) || !InteropAccessor.SameNativeObject(steed.Rider, player)) return;
+        RestoreSteedStamina(steed, steed.GetInstanceID() == observedSteedId ? observedMax : 0f);
+    }
+
+    private static void RestoreSteedStamina(Steed steed, float observedMax)
+    {
+        steed.Stamina = MathF.Max(1f, MathF.Max(observedMax, steed.Stamina));
+        steed._tiredTimer = 0f;
+        steed._puffLoopTimer = 0f;
+        if (!steed.PuffActive && !steed._puffActive) return;
+        steed.PuffActive = false;
+        var coroutine = steed._puffCoroutine;
+        if (!InteropAccessor.IsAlive(coroutine)) return;
+        steed.StopCoroutine(coroutine);
+        steed._puffCoroutine = null;
     }
 
     private static bool DetectSplitscreen()
@@ -545,7 +587,7 @@ public sealed class HudTelemetryModel
         _cachedPlayerTwoState = default;
     }
 
-    private void CapturePlayerTwo(Player? player, bool allowScan)
+    private void CapturePlayerTwo(Player? player, bool allowScan, bool showPoi)
     {
         try
         {
@@ -594,7 +636,8 @@ public sealed class HudTelemetryModel
                 Coins = wallet?.Coins ?? player.coins,
                 Gems = wallet?.Gems ?? player.gems,
                 HasSteed = IsActive(_cachedPlayerTwoSteed),
-                Steed = stamina
+                Steed = stamina,
+                PointsOfInterest = showPoi ? CapturePointsOfInterest(player) : Array.Empty<PoiMarkerViewData>()
             };
         }
         catch (Exception)
@@ -751,6 +794,18 @@ public sealed class HudTelemetryModel
         CollectPoi<PayableGemChest>("宝箱");
         CollectPoi<ChangeItemOfPowerShop>("力量之石");
         CollectPoi<ItemOfPowerReward>("神器");
+        if (CampaignPatches.IsClassicBiomeActive())
+        {
+            CollectPoi<UnlockNewRulerStatue>("君主雕像");
+            CollectPoi<ChangeRulerShop>("换君主神龛");
+            CollectPoi<Cabin>("贤者小屋");
+            foreach (var upgrade in UnityEngine.Object.FindObjectsOfType<EraUpgradeBuilding>())
+            {
+                if (!InteropAccessor.IsAlive(upgrade)) continue;
+                if (upgrade.techAge == TechnologyAge.Stone) AddTarget("采石场", upgrade);
+                else if (upgrade.techAge == TechnologyAge.Iron) AddTarget("铁矿场", upgrade);
+            }
+        }
 
         void CollectPoi<T>(string label) where T : Component
         {

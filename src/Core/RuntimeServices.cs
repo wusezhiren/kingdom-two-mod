@@ -17,6 +17,8 @@ public static class RuntimeServices
     public static AbilitySlotManager? Abilities { get; private set; }
     public static InteropAccessor? Interop { get; private set; }
     public static bool IsInGameplay { get; set; }
+    internal static bool IsIsland1SandboxEnabled => Config?.EnableIsland1Sandbox.Value == true;
+    internal static bool IsInfiniteResourcesEnabled { get; set; }
     public static int GameplaySceneHandle { get; private set; } = -1;
 
     public static void MarkGameplayScene(int sceneHandle)
@@ -28,6 +30,7 @@ public static class RuntimeServices
     public static void ResetGameplayState()
     {
         IsInGameplay = false;
+        IsInfiniteResourcesEnabled = false;
         GameplaySceneHandle = -1;
         EnemyWavePool?.ResetForIslandChange();
         Berserkers?.ClearSceneRuntimeState();

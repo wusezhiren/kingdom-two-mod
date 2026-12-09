@@ -40,15 +40,22 @@ public sealed class CampaignIslandModel
     public SteedPoolModel SteedPool { get; } = new();
     internal bool IsSynchronized => InteropAccessor.IsAlive(_campaignIdentity);
 
-    public bool CanUpgradeCastleFrom(int castleLevel)
+    public bool CanUpgradeCastleFrom(int castleLevel) => CanUpgradeCastleFrom(castleLevel, RuntimeServices.IsIsland1SandboxEnabled);
+
+    public bool CanUpgradeCastleFrom(int castleLevel, bool enableIsland1Sandbox)
     {
         if (castleLevel >= 7) return false;
-        if (castleLevel >= 4 && (CurrentIslandIndex == 0 || !HasStoneTech)) return false;
+        if (castleLevel >= 4 && (!HasStoneTech || (CurrentIslandIndex == 0 && !IsSandboxIslandOne(enableIsland1Sandbox)))) return false;
         if (castleLevel >= 6 && !HasIronTech) return false;
         return true;
     }
 
-    public bool CanUnlockStoneTierShops(int castleLevel) => castleLevel >= 5 && HasStoneTech && CurrentIslandIndex > 0;
+    public bool CanUnlockStoneTierShops(int castleLevel) => CanUnlockStoneTierShops(castleLevel, RuntimeServices.IsIsland1SandboxEnabled);
+
+    public bool CanUnlockStoneTierShops(int castleLevel, bool enableIsland1Sandbox) =>
+        castleLevel >= 5 && HasStoneTech && (CurrentIslandIndex > 0 || IsSandboxIslandOne(enableIsland1Sandbox));
+
+    private bool IsSandboxIslandOne(bool enabled) => enabled && IsClassicCampaign && CurrentIslandIndex == 0;
 
     public void SetCastleLevel(int level) => CurrentCastleLevel = Math.Clamp(level, 0, 7);
 

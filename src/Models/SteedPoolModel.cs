@@ -1,3 +1,5 @@
+using KingdomThreeIslands.Core;
+
 namespace KingdomThreeIslands.Models;
 
 /// <summary>按岛屿和坐骑类型决定刷新池的替换顺序。</summary>
@@ -14,6 +16,12 @@ public sealed class SteedPoolModel
     {
         SteedType.Stag, SteedType.P1Griffin, SteedType.Lizard, SteedType.Unicorn, SteedType.Bear
     };
+
+    private static readonly IReadOnlyList<SteedType> SandboxIsland1FeaturedSteeds =
+        Array.AsReadOnly(new[] { SteedType.Stag, SteedType.P1Griffin, SteedType.Lizard,
+            SteedType.Unicorn, SteedType.Bear, SteedType.P1Warhorse });
+
+    public static IReadOnlyList<SteedType> GetSandboxFeaturedSteeds() => SandboxIsland1FeaturedSteeds;
 
     public static string ResolveAbilityDisplayName(string? nativeTypeName) => nativeTypeName switch
     {
@@ -38,7 +46,17 @@ public sealed class SteedPoolModel
         _ => type
     };
 
-    public static bool ShouldRestrictToBasicHorses(int islandIndex) => islandIndex == 0;
+    public static bool ShouldRestrictToBasicHorses(int islandIndex) =>
+        ShouldRestrictToBasicHorses(islandIndex, RuntimeServices.IsIsland1SandboxEnabled);
+
+    public static bool ShouldRestrictToBasicHorses(int islandIndex, bool enableIsland1Sandbox) =>
+        islandIndex == 0 && !enableIsland1Sandbox;
+
+    public static bool ShouldConcentrateSandboxSteeds(int islandIndex) =>
+        ShouldConcentrateSandboxSteeds(islandIndex, RuntimeServices.IsIsland1SandboxEnabled);
+
+    public static bool ShouldConcentrateSandboxSteeds(int islandIndex, bool enableIsland1Sandbox) =>
+        islandIndex == 0 && enableIsland1Sandbox;
 
     public static bool ShouldConcentrateFeaturedSteeds(int islandIndex) => islandIndex == 1;
 

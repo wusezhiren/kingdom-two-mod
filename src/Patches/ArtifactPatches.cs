@@ -368,6 +368,11 @@ internal static class ArtifactPatches
             if (!ClassicBlockInjector.TryGetGenerationIsland(__instance, __0, out var island)) return;
             ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockInjector.ArtifactForIsland(island),
                 LevelBlockSide.Right);
+            if (ClassicBlockInjector.IsSandboxIsland(island))
+            {
+                ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.HeimdalItem, LevelBlockSide.Right);
+                ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.HelItem, LevelBlockSide.Right);
+            }
             ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.ChangeItemOfPowerShop,
                 LevelBlockSide.Left);
         }

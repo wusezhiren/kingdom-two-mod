@@ -578,9 +578,44 @@ internal static class RulerPatches
         private static void Postfix(LevelLayout __instance, LevelConfig __0)
         {
             if (!ClassicBlockInjector.TryGetGenerationIsland(__instance, __0, out var island)) return;
-            if (island > 0)
+            if (ClassicBlockInjector.IsSandboxIsland(island))
+            {
+                ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.UnlockGebelStatue, LevelBlockSide.Right);
+                ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.UnlockZangetsuStatue, LevelBlockSide.Right);
+            }
+            else if (island > 0)
                 ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.UnlockNewRulerStatue, LevelBlockSide.Right);
             ClassicBlockInjector.PlaceGenerated(__instance, __0, island, ClassicBlockKind.ChangeRulerShop, LevelBlockSide.Left);
+        }
+    }
+
+    internal static MonarchType? GetSandboxStatueRuler(UnlockNewRulerStatue statue)
+    {
+        for (var node = statue.transform; InteropAccessor.IsAlive(node); node = node.parent)
+        {
+            var name = node.gameObject.name;
+            if (name.Contains("_Gebel", StringComparison.Ordinal)) return MonarchType.Gebel;
+            if (name.Contains("_Zangetsu", StringComparison.Ordinal)) return MonarchType.Zangetsu;
+        }
+        return null;
+    }
+
+    private static int? GetSandboxStatueLevel(UnlockNewRulerStatue statue) => GetSandboxStatueRuler(statue) switch
+    {
+        MonarchType.Gebel => statue.GebelLevelIndex,
+        MonarchType.Zangetsu => statue.ZangetsuLevelIndex,
+        _ => null
+    };
+
+    [HarmonyPatch(typeof(UnlockNewRulerStatue), nameof(UnlockNewRulerStatue.Awake))]
+    private static class UnlockNewRulerStatueAwakePatch
+    {
+        private static void Postfix(UnlockNewRulerStatue __instance)
+        {
+            if (!CampaignPatches.IsClassicBiomeActive() || !RuntimeServices.IsIsland1SandboxEnabled) return;
+            CampaignPatches.SyncFromActiveSave();
+            if (RuntimeServices.Campaign?.CurrentIslandIndex == 0 && GetSandboxStatueLevel(__instance) is { } level)
+                __instance.SetRuler(level);
         }
     }
 
@@ -595,7 +630,9 @@ internal static class RulerPatches
             ClassicVfxPoolHelper.EnsurePool(__instance.swapRulerEffectPlayer);
             CampaignPatches.SyncFromActiveSave();
             if (RuntimeServices.Campaign is not { IsClassicCampaign: true } campaign) return;
-            if (campaign.CurrentIslandIndex == 1) __0 = __instance.GebelLevelIndex;
+            if (ClassicBlockInjector.IsSandboxIsland(campaign.CurrentIslandIndex) && GetSandboxStatueLevel(__instance) is { } level)
+                __0 = level;
+            else if (campaign.CurrentIslandIndex == 1) __0 = __instance.GebelLevelIndex;
             else if (campaign.CurrentIslandIndex == 2) __0 = __instance.ZangetsuLevelIndex;
         }
     }

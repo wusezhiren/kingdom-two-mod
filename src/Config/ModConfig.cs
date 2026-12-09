@@ -8,6 +8,7 @@ public sealed class ModConfig
 {
     public ConfigEntry<bool> EnableMod { get; }
     public ConfigEntry<int> PreferredBiomeIndexOverride { get; }
+    public ConfigEntry<bool> EnableIsland1Sandbox { get; }
     public ConfigEntry<bool> EnableHud { get; }
     public ConfigEntry<KeyCode> ToggleHudKey { get; }
     public ConfigEntry<KeyCode> TogglePoiKey { get; }
@@ -32,10 +33,11 @@ public sealed class ModConfig
     {
         EnableMod = file.Bind("General", "EnableMod", true, "Enable the mod runtime.");
         PreferredBiomeIndexOverride = file.Bind("General", "PreferredBiomeIndexOverride", -1, "Biome index override, or -1 for the campaign default.");
+        EnableIsland1Sandbox = file.Bind("Sandbox", "EnableIsland1Sandbox", true, "Expand classic island one and place the full sandbox roster there.");
         EnableHud = file.Bind("HUD", "EnableHud", true, "Show the telemetry HUD.");
         ToggleHudKey = file.Bind("HUD", "ToggleHudKey", KeyCode.F6, "Toggle the HUD.");
         TogglePoiKey = file.Bind("HUD", "TogglePoiKey", KeyCode.F7, "Toggle point-of-interest markers.");
-        InfiniteResourcesKey = file.Bind("Debug", "InfiniteResourcesKey", KeyCode.F10, "Toggle infinite coins and gems in the classic campaign.");
+        InfiniteResourcesKey = file.Bind("Debug", "InfiniteResourcesKey", KeyCode.F10, "Toggle infinite coins, infinite gems, and full mount stamina in the classic campaign.");
         TelemetryRefreshInterval = file.Bind("HUD", "TelemetryRefreshInterval", 0.5f, "Low-frequency telemetry refresh interval.");
         HudScale = file.Bind("HUD", "HudScale", 1.0f, "HUD scale multiplier.");
         Island1BloodMoonMinDays = file.Bind("BloodMoon", "Island1MinDays", 8, "Minimum periodic blood moon interval on island one.");

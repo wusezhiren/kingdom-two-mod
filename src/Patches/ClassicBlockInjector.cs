@@ -1,9 +1,12 @@
 using System.Globalization;
 using HarmonyLib;
 using KingdomThreeIslands.Core;
+using KingdomThreeIslands.Models;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using ItemType = ItemOfPower.ItemType;
+using HermitType = Hermit.HermitType;
+using Deity = Statue.Deity;
 
 namespace KingdomThreeIslands.Patches;
 
@@ -15,7 +18,20 @@ internal enum ClassicBlockKind
     ThorItem,
     HeimdalItem,
     HelItem,
-    HermitHouseFire
+    HermitHouseFire,
+    Quarry,
+    IronMine,
+    StatueArcher,
+    StatueWorker,
+    StatueFarmer,
+    StatueKnight,
+    HermitHouseBallista,
+    HermitHouseBaker,
+    HermitHouseKnight,
+    HermitHouseHorsekeeper,
+    HermitHouseHorn,
+    UnlockGebelStatue,
+    UnlockZangetsuStatue
 }
 
 /// <summary>解析经典战役跨生态模板，统一布局投放与旧档补放。</summary>
@@ -24,7 +40,15 @@ internal static class ClassicBlockInjector
     private const string DefaultBlocksSceneName = "LevelBlocks";
     private const float CenterClearance = 22f;
     private const float EdgeClearance = 16f;
-    private const float GapPadding = 1f;
+    private const float GapPadding = 2f;
+    private const float BackfillMinimumPadding = 0.5f;
+    private static readonly ClassicBlockKind[] SandboxTerrainBlocks =
+    {
+        ClassicBlockKind.Quarry, ClassicBlockKind.StatueWorker, ClassicBlockKind.StatueFarmer,
+        ClassicBlockKind.HermitHouseHorsekeeper, ClassicBlockKind.HermitHouseHorn, ClassicBlockKind.HermitHouseBaker,
+        ClassicBlockKind.IronMine, ClassicBlockKind.StatueArcher, ClassicBlockKind.StatueKnight,
+        ClassicBlockKind.HermitHouseBallista, ClassicBlockKind.HermitHouseKnight
+    };
     private static readonly Dictionary<ClassicBlockKind, LevelBlock> Templates = new();
     private static readonly Dictionary<string, GameObject?> ResourceCache = new(StringComparer.Ordinal);
     private static readonly HashSet<SceneHandle> BackfilledScenes = new();
@@ -60,7 +84,12 @@ internal static class ClassicBlockInjector
     private enum BackfillState { Idle, LoadingBlocksScene, UnloadingBlocksScene }
     private sealed record TemplateContext(SceneHandle GameplaySceneHandle, string BlocksSceneName, Scene BlocksScene);
     private sealed record BackfillRequest(Level Level, CampaignSaveData Save, int Island, TemplateContext Context,
-        List<ClassicBlockKind> Missing);
+        List<BackfillTarget> Missing);
+    internal readonly record struct BackfillTarget(ClassicBlockKind Kind, SteedType? Steed = null)
+    {
+        public static implicit operator BackfillTarget(ClassicBlockKind kind) => new(kind);
+        public override string ToString() => Steed?.ToString() ?? Kind.ToString();
+    }
     private readonly record struct Interval(float Left, float Right);
 
     [HarmonyPatch(typeof(Level), nameof(Level.GenerateInternal), typeof(LevelConfig), typeof(int))]
@@ -83,6 +112,82 @@ internal static class ClassicBlockInjector
         private static Exception? Finalizer(Exception? __exception, TemplateContext? __state)
         {
             _context = __state;
+            return __exception;
+        }
+    }
+
+    internal static bool IsSandboxIsland(int island) =>
+        island == 0 && RuntimeServices.IsIsland1SandboxEnabled && CampaignPatches.IsClassicBiomeActive();
+
+    [HarmonyPatch(typeof(LevelLayout), nameof(LevelLayout.Generate), typeof(LevelConfig))]
+    private static class SandboxLayoutPatch
+    {
+        private sealed class ConfigurationState(LevelConfig config)
+        {
+            private readonly int _width = config.minLevelWidth;
+            private readonly Il2CppSystem.Collections.Generic.Dictionary<int, IntRange>? _originalCounts = config._counts;
+            private readonly List<(LevelGroupCount Entry, IntRange Range)> _originalRanges = new();
+            private readonly List<(int Key, IntRange? Range)> _dictionaryEntries = new();
+
+            internal void Expand(LevelBlockGroup group, int max)
+            {
+                var key = (int)group;
+                var counts = config._counts;
+                IntRange? original = InteropAccessor.IsAlive(counts) && counts.ContainsKey(key) ? counts[key] : null;
+                var range = original ?? default;
+                if (InteropAccessor.IsAlive(config.groupCounts))
+                    foreach (var entry in config.groupCounts)
+                    {
+                        if (!InteropAccessor.IsAlive(entry) || entry.group != group) continue;
+                        var previous = entry.count;
+                        _originalRanges.Add((entry, previous));
+                        entry.count = new IntRange(previous.min, Math.Max(previous.max, max));
+                        if (original is null) range = previous;
+                    }
+
+                if (!InteropAccessor.IsAlive(counts))
+                    config._counts = counts = new Il2CppSystem.Collections.Generic.Dictionary<int, IntRange>();
+                _dictionaryEntries.Add((key, original));
+                counts[key] = new IntRange(range.min, Math.Max(range.max, max));
+            }
+
+            internal void Restore()
+            {
+                config.minLevelWidth = _width;
+                foreach (var (entry, range) in _originalRanges) entry.count = range;
+                if (InteropAccessor.IsAlive(_originalCounts))
+                    foreach (var (key, range) in _dictionaryEntries)
+                    {
+                        if (range.HasValue) _originalCounts![key] = range.Value;
+                        else _originalCounts!.Remove(key);
+                    }
+                config._counts = _originalCounts;
+            }
+        }
+
+        private static void Prefix(LevelConfig __0, out ConfigurationState? __state)
+        {
+            __state = null;
+            if (!RuntimeServices.IsIsland1SandboxEnabled || !CampaignPatches.IsClassicBiomeActive() ||
+                !InteropAccessor.IsAlive(__0) || SteedPoolLayoutPatch.ResolveIslandIndex(__0) != 0) return;
+
+            // 配置由多次地图生成共享，临时扩容在生成退出时还原。
+            __state = new ConfigurationState(__0);
+            __0.minLevelWidth = Math.Max(__0.minLevelWidth, 440);
+            __state.Expand(LevelBlockGroup.Forest, 32);
+            __state.Expand(LevelBlockGroup.Clearing, 12);
+        }
+
+        private static void Postfix(LevelLayout __instance, LevelConfig __0, ConfigurationState? __state)
+        {
+            if (__state is null || !TryGetGenerationIsland(__instance, __0, out var island) || !IsSandboxIsland(island)) return;
+            foreach (var kind in SandboxTerrainBlocks)
+                PlaceGenerated(__instance, __0, island, kind, PreferredSide(kind));
+        }
+
+        private static Exception? Finalizer(Exception? __exception, ConfigurationState? __state)
+        {
+            __state?.Restore();
             return __exception;
         }
     }
@@ -183,8 +288,91 @@ internal static class ClassicBlockInjector
         _ => false
     };
 
+    private static TechnologyAge? BuildingAge(ClassicBlockKind kind) => kind switch
+    {
+        ClassicBlockKind.Quarry => TechnologyAge.Stone,
+        ClassicBlockKind.IronMine => TechnologyAge.Iron,
+        _ => null
+    };
+
+    private static Deity? StatueDeity(ClassicBlockKind kind) => kind switch
+    {
+        ClassicBlockKind.StatueArcher => Deity.Archer,
+        ClassicBlockKind.StatueWorker => Deity.Worker,
+        ClassicBlockKind.StatueFarmer => Deity.Farmer,
+        ClassicBlockKind.StatueKnight => Deity.Knight,
+        _ => null
+    };
+
+    private static HermitType? CabinHermit(ClassicBlockKind kind) => kind switch
+    {
+        ClassicBlockKind.HermitHouseBallista => HermitType.Ballista,
+        ClassicBlockKind.HermitHouseBaker => HermitType.Baker,
+        ClassicBlockKind.HermitHouseKnight => HermitType.Knight,
+        ClassicBlockKind.HermitHouseHorsekeeper => HermitType.Horse,
+        ClassicBlockKind.HermitHouseHorn => HermitType.Horn,
+        ClassicBlockKind.HermitHouseFire => HermitType.Fire,
+        _ => null
+    };
+
+    private static MonarchType? StatueRuler(ClassicBlockKind kind) => kind switch
+    {
+        ClassicBlockKind.UnlockGebelStatue => MonarchType.Gebel,
+        ClassicBlockKind.UnlockZangetsuStatue => MonarchType.Zangetsu,
+        _ => null
+    };
+
+    private static LevelBlockSide PreferredSide(ClassicBlockKind kind) => kind switch
+    {
+        ClassicBlockKind.ChangeRulerShop or ClassicBlockKind.ChangeItemOfPowerShop or ClassicBlockKind.Quarry or
+            ClassicBlockKind.StatueWorker or ClassicBlockKind.StatueFarmer or ClassicBlockKind.HermitHouseHorsekeeper or
+            ClassicBlockKind.HermitHouseHorn or ClassicBlockKind.HermitHouseBaker => LevelBlockSide.Left,
+        _ => LevelBlockSide.Right
+    };
+
+    private static LevelBlockGroup BlockGroup(ClassicBlockKind kind) => kind switch
+    {
+        ClassicBlockKind.UnlockNewRulerStatue or ClassicBlockKind.UnlockGebelStatue or ClassicBlockKind.UnlockZangetsuStatue =>
+            LevelBlockGroup.UnlockNewRulerStatue,
+        ClassicBlockKind.Quarry => LevelBlockGroup.Quarry,
+        ClassicBlockKind.IronMine => LevelBlockGroup.Mine,
+        ClassicBlockKind.StatueArcher => LevelBlockGroup.StatueArcher,
+        ClassicBlockKind.StatueWorker => LevelBlockGroup.StatueWorker,
+        ClassicBlockKind.StatueFarmer => LevelBlockGroup.StatueFarmer,
+        ClassicBlockKind.StatueKnight => LevelBlockGroup.StatueKnight,
+        ClassicBlockKind.HermitHouseBallista => LevelBlockGroup.HermitHouseBallista,
+        ClassicBlockKind.HermitHouseBaker => LevelBlockGroup.HermitHouseBaker,
+        ClassicBlockKind.HermitHouseKnight => LevelBlockGroup.HermitHouseKnight,
+        ClassicBlockKind.HermitHouseHorsekeeper => LevelBlockGroup.HermitHouseHorsekeeper,
+        ClassicBlockKind.HermitHouseHorn => LevelBlockGroup.HermitHouseHorn,
+        ClassicBlockKind.HermitHouseFire => LevelBlockGroup.HermitHouseFire,
+        _ => LevelBlockGroup.Statues
+    };
+
+    private static LevelBlockGroup BlockGroupForAge(TechnologyAge age) => age switch
+    {
+        TechnologyAge.Stone => LevelBlockGroup.Quarry,
+        TechnologyAge.Iron => LevelBlockGroup.Mine,
+        _ => LevelBlockGroup.Statues
+    };
+
     private static (GameObject? Target, int Rank) Match(GameObject root, ClassicBlockKind kind)
     {
+        if (BuildingAge(kind) is { } age)
+            return Target(root.GetComponentsInChildren<EraUpgradeBuilding>(true).FirstOrDefault(item =>
+                InteropAccessor.IsAlive(item) && item.techAge == age));
+        if (StatueDeity(kind) is { } deity)
+            return Target(root.GetComponentsInChildren<Statue>(true).FirstOrDefault(item =>
+                InteropAccessor.IsAlive(item) && item.deity == deity));
+        if (StatueRuler(kind) is { } ruler)
+            return Target(root.GetComponentsInChildren<UnlockNewRulerStatue>(true).FirstOrDefault(item =>
+                InteropAccessor.IsAlive(item) && item.rulerToUnlock == ruler));
+        if (CabinHermit(kind) is { } hermitType)
+        {
+            var cabin = root.GetComponentsInChildren<Cabin>(true).FirstOrDefault(item =>
+                InteropAccessor.IsAlive(item) && item.hermitType == hermitType);
+            if (InteropAccessor.IsAlive(cabin) || kind != ClassicBlockKind.HermitHouseFire) return Target(cabin);
+        }
         switch (kind)
         {
             case ClassicBlockKind.UnlockNewRulerStatue:
@@ -255,12 +443,16 @@ internal static class ClassicBlockInjector
         return best;
     }
 
-    private static IEnumerable<GameObject> SceneBlocks(Scene scene)
+    internal static IEnumerable<LevelBlock> LoadedSceneBlocks() =>
+        SceneBlocks(_context is { BlocksScene: var scene } && scene.IsValid()
+            ? scene : SceneManager.GetSceneByName(_context?.BlocksSceneName ?? DefaultBlocksSceneName));
+
+    private static IEnumerable<LevelBlock> SceneBlocks(Scene scene)
     {
         if (!scene.IsValid() || !scene.isLoaded) yield break;
         foreach (var root in scene.GetRootGameObjects())
             foreach (var block in root.GetComponentsInChildren<LevelBlock>(true))
-                if (IsTemplateSource(block)) yield return block.gameObject;
+                if (IsTemplateSource(block)) yield return block;
     }
 
     private static IEnumerable<GameObject> BiomeCandidates(int index)
@@ -292,7 +484,7 @@ internal static class ClassicBlockInjector
 
     private static GameObject? FindBiomeTemplate(ClassicBlockKind kind)
     {
-        var preferred = kind is ClassicBlockKind.UnlockNewRulerStatue or ClassicBlockKind.ChangeRulerShop
+        var preferred = StatueRuler(kind).HasValue || kind is ClassicBlockKind.UnlockNewRulerStatue or ClassicBlockKind.ChangeRulerShop
             ? BiomeHolder.DeadlandsBiomeIndex : BiomeHolder.NorselandsBiomeIndex;
         var source = FindBest(BiomeCandidates(preferred), kind);
         if (InteropAccessor.IsAlive(source)) return source;
@@ -312,9 +504,12 @@ internal static class ClassicBlockInjector
     private static IEnumerable<GameObject> LoadedTargets(ClassicBlockKind kind) => kind switch
     {
         ClassicBlockKind.UnlockNewRulerStatue => Loaded<UnlockNewRulerStatue>(),
+        ClassicBlockKind.Quarry or ClassicBlockKind.IronMine => Loaded<EraUpgradeBuilding>(),
+        _ when StatueDeity(kind).HasValue => Loaded<Statue>(),
+        _ when CabinHermit(kind).HasValue => Loaded<Cabin>().Concat(
+            kind == ClassicBlockKind.HermitHouseFire ? Loaded<Payable>().Where(IsFireHouseName) : Enumerable.Empty<GameObject>()),
         ClassicBlockKind.ChangeRulerShop => Loaded<ChangeRulerShop>(),
         ClassicBlockKind.ChangeItemOfPowerShop => Loaded<ChangeItemOfPowerShop>(),
-        ClassicBlockKind.HermitHouseFire => Loaded<Payable>().Where(IsFireHouseName),
         ClassicBlockKind.ThorItem => Loaded<ItemOfPowerReward>().Concat(Loaded<ThorPuzzleHammer>())
             .Concat(Loaded<ThorPuzzleController>()).Concat(Loaded<ThorPuzzleStatue>()),
         ClassicBlockKind.HeimdalItem => Loaded<ItemOfPowerReward>().Concat(Loaded<HeimdallPuzzleHorn>()),
@@ -326,25 +521,27 @@ internal static class ClassicBlockInjector
         if (Templates.TryGetValue(kind, out var template) && InteropAccessor.IsAlive(template)) return (template, "Cached");
 
         var source = "BlocksScene";
-        var original = scanBlocksScene && _context is not null ? FindBest(SceneBlocks(_context.BlocksScene), kind) : null;
+        // 两座雕像使用同一原生来源，克隆之后再绑定各自君主。
+        var sourceKind = StatueRuler(kind).HasValue ? ClassicBlockKind.UnlockNewRulerStatue : kind;
+        var original = scanBlocksScene ? FindBest(LoadedSceneBlocks().Select(block => block.gameObject), sourceKind) : null;
         if (!InteropAccessor.IsAlive(original))
         {
             source = "BiomeAssets";
-            original = FindBiomeTemplate(kind);
+            original = FindBiomeTemplate(sourceKind);
         }
         if (!InteropAccessor.IsAlive(original))
         {
             source = "LoadedMemory";
-            original = FindBest(Loaded<LevelBlock>().Concat(LoadedTargets(kind)), kind);
+            original = FindBest(Loaded<LevelBlock>().Concat(LoadedTargets(sourceKind)), sourceKind);
         }
-        if (!InteropAccessor.IsAlive(original))
+        if (!InteropAccessor.IsAlive(original) && (int)sourceKind < ResourcePaths.Length)
         {
             source = "ResourcesLoad";
-            foreach (var path in ResourcePaths[(int)kind])
+            foreach (var path in ResourcePaths[(int)sourceKind])
             {
                 var prefab = LoadResource(path);
                 if (!IsTemplateSource(prefab)) continue;
-                var match = Match(prefab!, kind).Target;
+                var match = Match(prefab!, sourceKind).Target;
                 if (!IsTemplateSource(match)) continue;
                 original = TemplateRoot(prefab!, match!);
                 break;
@@ -363,7 +560,7 @@ internal static class ClassicBlockInjector
         return IsTemplateSource(block) ? block.gameObject : candidate;
     }
 
-    private static LevelBlock CreateTemplate(GameObject original, ClassicBlockKind kind)
+    private static Transform TemplateContainer()
     {
         if (!InteropAccessor.IsAlive(_templateContainer))
         {
@@ -373,12 +570,17 @@ internal static class ClassicBlockInjector
             UnityEngine.Object.DontDestroyOnLoad(container);
             _templateContainer = container.transform;
         }
+        return _templateContainer!;
+    }
 
+    private static LevelBlock CreateTemplate(GameObject original, ClassicBlockKind kind)
+    {
+        var container = TemplateContainer();
         var sourceBlock = original.GetComponentInParent<LevelBlock>(true);
         LevelBlock block;
         if (IsTemplateSource(sourceBlock))
         {
-            var clone = UnityEngine.Object.Instantiate(sourceBlock.gameObject, _templateContainer, false);
+            var clone = UnityEngine.Object.Instantiate(sourceBlock.gameObject, container, false);
             clone.SetActive(true);
             block = clone.GetComponent<LevelBlock>();
         }
@@ -386,20 +588,61 @@ internal static class ClassicBlockInjector
         {
             // 保留独立建筑原有的离地高度和渲染深度。
             var wrapper = new GameObject(original.name + "Block");
-            wrapper.transform.SetParent(_templateContainer, false);
+            wrapper.transform.SetParent(container, false);
             var clone = UnityEngine.Object.Instantiate(original, wrapper.transform, false);
             var position = original.transform.localPosition;
             clone.transform.localPosition = new Vector3(0f, position.y, position.z);
             clone.SetActive(true);
             block = wrapper.AddComponent<LevelBlock>();
-            block.groupOne = kind switch
-            {
-                ClassicBlockKind.UnlockNewRulerStatue => LevelBlockGroup.UnlockNewRulerStatue,
-                ClassicBlockKind.HermitHouseFire => LevelBlockGroup.HermitHouseFire,
-                _ => LevelBlockGroup.Statues
-            };
+            block.groupOne = BuildingAge(kind) is { } age ? BlockGroupForAge(age) : BlockGroup(kind);
         }
 
+        if (StatueRuler(kind) is { } ruler)
+        {
+            var suffix = "_" + ruler;
+            block.gameObject.name += suffix;
+            var statue = block.GetComponentInChildren<UnlockNewRulerStatue>(true);
+            if (InteropAccessor.IsAlive(statue))
+            {
+                if (!InteropAccessor.SameNativeObject(statue!.gameObject, block.gameObject)) statue.gameObject.name += suffix;
+                statue.rulerToUnlock = ruler;
+            }
+        }
+        CalibrateTemplate(block, kind.ToString());
+        return block;
+    }
+
+    internal static LevelBlock CloneSteedTemplate(LevelBlock source, SteedType type, Steed? replacement = null)
+    {
+        var container = TemplateContainer();
+        var clone = UnityEngine.Object.Instantiate(source.gameObject, container, false);
+        clone.name = source.name + "_" + type;
+        clone.SetActive(true);
+        var block = clone.GetComponent<LevelBlock>();
+        var spawn = block.GetComponentInChildren<SteedSpawn>(true);
+        if (InteropAccessor.IsAlive(spawn) && InteropAccessor.IsAlive(spawn!.steeds))
+        {
+            var sourceSteeds = spawn.steeds;
+            var clonedSteeds = new List<Steed>();
+            if (InteropAccessor.IsAlive(replacement)) clonedSteeds.Add(replacement!);
+            else
+                foreach (var steed in sourceSteeds)
+                    if (InteropAccessor.IsAlive(steed)) clonedSteeds.Add(steed);
+
+            for (var i = 0; i < clonedSteeds.Count; i++)
+            {
+                var steed = clonedSteeds[i];
+                if (!steed.gameObject.scene.IsValid()) continue;
+                clonedSteeds[i] = UnityEngine.Object.Instantiate(steed.gameObject, container, false).GetComponent<Steed>();
+            }
+            if (InteropAccessor.IsAlive(replacement) || clonedSteeds.Count > 0) spawn.steeds = clonedSteeds.ToArray();
+        }
+        CalibrateTemplate(block, type.ToString());
+        return block;
+    }
+
+    private static void CalibrateTemplate(LevelBlock block, string kind)
+    {
         block.needsUnlock = false;
         string? fallbackReason = null;
         try
@@ -436,7 +679,6 @@ internal static class ClassicBlockInjector
         block._right *= scale;
         block._width = Mathf.Max(2, Mathf.RoundToInt(block._width * scale));
         block._dimensionsComputed = true;
-        return block;
     }
 
     private static void ComputeFallbackDimensions(LevelBlock block)
@@ -522,13 +764,7 @@ internal static class ClassicBlockInjector
                 return false;
             }
             ClassicVfxPoolHelper.PrewarmStatue(template!);
-            if (!TryPlaceInLayout(layout, config, template!, island, kind, source, preferred)) return false;
-            var blocks = new Il2CppSystem.Collections.Generic.List<LevelBlock>();
-            if (InteropAccessor.IsAlive(layout.blocks))
-                foreach (var block in layout.blocks) blocks.Add(block);
-            blocks.Add(template!);
-            layout.blocks = blocks;
-            return true;
+            return PlaceGeneratedTemplate(layout, config, template!, island, kind, source, preferred);
         }
         catch (Exception exception)
         {
@@ -537,8 +773,20 @@ internal static class ClassicBlockInjector
         }
     }
 
+    internal static bool PlaceGeneratedTemplate(LevelLayout layout, LevelConfig config, LevelBlock template, int island,
+        BackfillTarget kind, string source, LevelBlockSide preferred)
+    {
+            if (!TryPlaceInLayout(layout, config, template, island, kind, source, preferred)) return false;
+            var blocks = new Il2CppSystem.Collections.Generic.List<LevelBlock>();
+            if (InteropAccessor.IsAlive(layout.blocks))
+                foreach (var block in layout.blocks) blocks.Add(block);
+            blocks.Add(template);
+            layout.blocks = blocks;
+            return true;
+    }
+
     private static bool TryPlaceInLayout(LevelLayout layout, LevelConfig config, LevelBlock template, int island,
-        ClassicBlockKind kind, string source, LevelBlockSide preferred)
+        BackfillTarget kind, string source, LevelBlockSide preferred)
     {
         var other = preferred == LevelBlockSide.Right ? LevelBlockSide.Left : LevelBlockSide.Right;
         var side = template.side;
@@ -603,16 +851,23 @@ internal static class ClassicBlockInjector
         out float position)
     {
         var occupied = new List<Interval>();
-        var maxAbsX = 0f;
+        var safeLeftEdge = float.NegativeInfinity;
+        var safeRightEdge = float.PositiveInfinity;
         foreach (var placement in layout.layout)
         {
             if (!InteropAccessor.IsAlive(placement) || !InteropAccessor.IsAlive(placement.block)) continue;
             var interval = BlockInterval(placement.block, placement.position);
             occupied.Add(interval);
-            maxAbsX = MathF.Max(maxAbsX, MathF.Max(MathF.Abs(interval.Left), MathF.Abs(interval.Right)));
+            var block = placement.block;
+            if (HasGroup(block, LevelBlockGroup.EndLeft) || HasGroup(block, LevelBlockGroup.BeachLeft) ||
+                HasGroup(block, LevelBlockGroup.CliffLeft) || HasGroup(block, LevelBlockGroup.SkullCliffLeft))
+                safeLeftEdge = MathF.Max(safeLeftEdge, interval.Right);
+            if (HasGroup(block, LevelBlockGroup.EndRight) || HasGroup(block, LevelBlockGroup.BeachRight) ||
+                HasGroup(block, LevelBlockGroup.CliffRight) || HasGroup(block, LevelBlockGroup.SkullCliffRight))
+                safeRightEdge = MathF.Min(safeRightEdge, interval.Left);
         }
 
-        if (!TryFindGap(template, occupied, -maxAbsX, maxAbsX, preferred, out position)) return false;
+        if (!TryFindGap(template, occupied, safeLeftEdge, safeRightEdge, preferred, GapPadding, out position)) return false;
         var index = 0;
         while (index < layout.layout.Count && layout.layout[index].position <= position) index++;
         layout.layout.Insert(index, new LevelBlockPlacement(template, position, false));
@@ -620,7 +875,7 @@ internal static class ClassicBlockInjector
     }
 
     private static bool TryFindGap(LevelBlock template, List<Interval> occupied, float leftEdge, float rightEdge,
-        LevelBlockSide preferred, out float position)
+        LevelBlockSide preferred, float padding, out float position)
     {
         var offset = template.GetLeft();
         var width = template.GetWidth();
@@ -628,13 +883,14 @@ internal static class ClassicBlockInjector
         {
             var right = (preferred == LevelBlockSide.Right) == (pass == 0);
             var reach = (right ? rightEdge : -leftEdge) - EdgeClearance;
-            for (var distance = CenterClearance + GapPadding; distance + width + GapPadding <= reach; distance += 1f)
+            if (!float.IsFinite(reach) || width <= 0) continue;
+            for (var distance = CenterClearance + padding; distance + width + padding <= reach; distance += padding)
             {
                 var start = right ? distance : -distance - width;
                 var end = start + width;
                 var candidate = start - offset;
                 if (right ? candidate < CenterClearance : candidate > -CenterClearance) continue;
-                if (occupied.Any(span => start - GapPadding < span.Right && end + GapPadding > span.Left)) continue;
+                if (occupied.Any(span => start - padding < span.Right && end + padding > span.Left)) continue;
                 position = candidate;
                 return true;
             }
@@ -662,9 +918,18 @@ internal static class ClassicBlockInjector
                 BackfilledScenes.RemoveWhere(handle => !loadedHandles.Contains(handle));
                 if (!scene.IsValid() || !scene.isLoaded || !BackfilledScenes.Add(scene.handle)) return;
 
-                var missing = new List<ClassicBlockKind> { ArtifactForIsland(island), ClassicBlockKind.ChangeItemOfPowerShop,
+                var missing = new List<BackfillTarget> { ArtifactForIsland(island), ClassicBlockKind.ChangeItemOfPowerShop,
                     ClassicBlockKind.ChangeRulerShop };
-                if (island > 0) missing.Add(ClassicBlockKind.UnlockNewRulerStatue);
+                if (IsSandboxIsland(island))
+                {
+                    missing.Add(ClassicBlockKind.HeimdalItem);
+                    missing.Add(ClassicBlockKind.HelItem);
+                    missing.Add(ClassicBlockKind.UnlockGebelStatue);
+                    missing.Add(ClassicBlockKind.UnlockZangetsuStatue);
+                    foreach (var kind in SandboxTerrainBlocks) missing.Add(kind);
+                    foreach (var steed in SteedPoolModel.GetSandboxFeaturedSteeds()) missing.Add(new BackfillTarget(default, steed));
+                }
+                else if (island > 0) missing.Add(ClassicBlockKind.UnlockNewRulerStatue);
                 if (BerserkerPatches.CanPlaceFireHermit(island, fromSave: true)) missing.Add(ClassicBlockKind.HermitHouseFire);
                 var request = new BackfillRequest(__instance, save, island, CreateContext(__instance, default), missing);
                 Backfill(request, scanBlocksScene: false, finalAttempt: false);
@@ -807,13 +1072,15 @@ internal static class ClassicBlockInjector
                     var target = FindBackfillPresent(roots, kind);
                     if (target is not null)
                     {
-                        if (kind == ClassicBlockKind.HermitHouseFire)
+                        if (kind is { Steed: null, Kind: ClassicBlockKind.HermitHouseFire })
                             RuntimeServices.Berserkers?.RecordHermitPlacement(request.Island);
                         Log("Backfill", request.Island, kind, $"skipped reason=AlreadyPresent target={Ascii(target.name)}");
                     }
                     else
                     {
-                        var (template, source) = Resolve(kind, scanBlocksScene);
+                        var (template, source) = kind.Steed is { } steed
+                            ? SteedPoolLayoutPatch.ResolveSteedTemplate(null, steed, scanBlocksScene, allowSynthetic: finalAttempt)
+                            : Resolve(kind.Kind, scanBlocksScene);
                         if (!InteropAccessor.IsAlive(template))
                         {
                             var reason = finalAttempt ? "failed reason=TemplateUnavailable" : "skipped reason=WaitingForBlocksScene";
@@ -838,13 +1105,35 @@ internal static class ClassicBlockInjector
         }
     }
 
-    private static GameObject? FindBackfillPresent(IEnumerable<GameObject> roots, ClassicBlockKind kind) => kind switch
+    private static GameObject? FindBackfillPresent(IEnumerable<GameObject> roots, BackfillTarget target)
     {
+        if (target.Steed is { } steed)
+            return FindMatchingObject<SteedSpawn>(roots, spawn => spawn.gameObject.activeInHierarchy &&
+                       SteedPoolLayoutPatch.HasSteedType(spawn, steed)) ??
+                FindMatchingObject<Steed>(roots, item => item.gameObject.activeInHierarchy &&
+                    SteedPoolModel.Canonicalize(item.steedType) == steed);
+
+        var kind = target.Kind;
+        if (BuildingAge(kind) is { } age)
+            return FindMatchingObject<EraUpgradeBuilding>(roots, item => item.techAge == age);
+        if (StatueDeity(kind) is { } deity)
+            return FindMatchingObject<Statue>(roots, item => item.deity == deity);
+        if (StatueRuler(kind) is { } ruler)
+            return FindMatchingObject<UnlockNewRulerStatue>(roots, item =>
+                (RulerPatches.GetSandboxStatueRuler(item) ?? item.rulerToUnlock) == ruler);
+        if (CabinHermit(kind) is { } hermit)
+        {
+            var present = FindMatchingObject<Cabin>(roots, item => item.hermitType == hermit) ??
+                FindMatchingObject<Hermit>(roots, item => item.gameObject.activeInHierarchy && item.Type == hermit);
+            if (present is not null || kind != ClassicBlockKind.HermitHouseFire) return present;
+        }
+
+        return kind switch
+        {
         ClassicBlockKind.UnlockNewRulerStatue => FindMatchingObject<UnlockNewRulerStatue>(roots, _ => true),
         ClassicBlockKind.ChangeRulerShop => FindMatchingObject<ChangeRulerShop>(roots, _ => true),
         ClassicBlockKind.ChangeItemOfPowerShop => FindMatchingObject<ChangeItemOfPowerShop>(roots, _ => true),
-        ClassicBlockKind.HermitHouseFire => FindMatchingObject<Hermit>(roots, hermit => hermit.Type == Hermit.HermitType.Fire) ??
-            FindMatchingObject<Transform>(roots, node => IsFireHouseName(node.gameObject)),
+        ClassicBlockKind.HermitHouseFire => FindMatchingObject<Transform>(roots, node => IsFireHouseName(node.gameObject)),
         _ => FindMatchingObject<ItemOfPowerReward>(roots, reward => reward._rewardType == ArtifactType(kind) && !IsHint(reward.gameObject)) ??
             (kind switch
             {
@@ -854,7 +1143,8 @@ internal static class ClassicBlockInjector
                 ClassicBlockKind.HeimdalItem => FindMatchingObject<HeimdallPuzzleHorn>(roots, puzzle => !IsHint(puzzle.gameObject)),
                 _ => null
             }) ?? FindMatchingObject<Transform>(roots, node => IsPuzzleName(node.gameObject, kind) && !IsHint(node.gameObject))
-    };
+        };
+    }
 
     private static GameObject? FindMatchingObject<T>(IEnumerable<GameObject> roots, Func<T, bool> predicate) where T : Component
     {
@@ -890,6 +1180,8 @@ internal static class ClassicBlockInjector
                 (HasName(node.gameObject, "Cliff") || HasName(node.gameObject, "Dock"))), 6f);
             Add(root.GetComponentsInChildren<Payable>(true), 3f);
             Add(root.GetComponentsInChildren<SteedSpawn>(true), 3f);
+            Add(root.GetComponentsInChildren<Steed>(false).Where(steed => InteropAccessor.IsAlive(steed) &&
+                !InteropAccessor.IsAlive(steed.Rider)), 2f);
         }
         return occupied;
 
@@ -897,7 +1189,7 @@ internal static class ClassicBlockInjector
         {
             foreach (var component in components)
             {
-                if (!InteropAccessor.IsAlive(component) || !seen.Add(component.GetInstanceID())) continue;
+                if (!InteropAccessor.IsAlive(component) || !component.gameObject.activeInHierarchy || !seen.Add(component.GetInstanceID())) continue;
                 var x = component.transform.position.x;
                 var left = x - radius;
                 var right = x + radius;
@@ -913,7 +1205,7 @@ internal static class ClassicBlockInjector
         }
     }
 
-    private static void PlaceBackfill(Level level, int island, ClassicBlockKind kind, LevelBlock template, string source,
+    private static void PlaceBackfill(Level level, int island, BackfillTarget kind, LevelBlock template, string source,
         List<Interval> occupied)
     {
         var ground = level.GroundCollider;
@@ -928,20 +1220,23 @@ internal static class ClassicBlockInjector
             left = MathF.Max(left, edges.min);
             right = MathF.Min(right, edges.max);
         }
-        var preferred = kind is ClassicBlockKind.ChangeRulerShop or ClassicBlockKind.ChangeItemOfPowerShop
-            ? LevelBlockSide.Left : LevelBlockSide.Right;
-        if (!TryFindGap(template, occupied, left, right, preferred, out var x))
+        var preferred = kind.Steed is { } steed ? SteedPoolLayoutPatch.SandboxSide(steed) : PreferredSide(kind.Kind);
+        if (!TryFindGap(template, occupied, left, right, preferred, GapPadding, out var x) &&
+            !TryFindGap(template, occupied, left, right, preferred, BackfillMinimumPadding, out x))
         {
             Log("Backfill", island, kind, $"source={source} template={Ascii(template.name)} failed reason=NoSafeGap", warning: true);
             return;
         }
 
         ClassicVfxPoolHelper.PrewarmStatue(template);
-        var oldStatues = kind == ClassicBlockKind.UnlockNewRulerStatue
+        var oldStatues = kind is { Steed: null, Kind: ClassicBlockKind.UnlockNewRulerStatue }
             ? SceneStatues(level).Select(statue => statue.GetInstanceID()).ToHashSet() : null;
-        occupied.Add(BlockInterval(template, x));
+        var statuesBeforeClone = SceneStatues(level).Select(statue => statue.GetInstanceID()).ToHashSet();
+        if (kind.Steed.HasValue) SteedPoolLayoutPatch.PrewarmSteedTemplate(template);
         template.CloneInto(level, x);
-        if (kind == ClassicBlockKind.HermitHouseFire) RuntimeServices.Berserkers?.RecordHermitPlacement(island);
+        occupied.Add(BlockInterval(template, x));
+        if (kind is { Steed: null, Kind: ClassicBlockKind.HermitHouseFire })
+            RuntimeServices.Berserkers?.RecordHermitPlacement(island);
         if (oldStatues is not null)
         {
             foreach (var statue in SceneStatues(level))
@@ -952,8 +1247,21 @@ internal static class ClassicBlockInjector
                 statue.SetRuler(island);
             }
         }
+        else if (StatueRuler(kind.Kind) is { } ruler)
+        {
+            foreach (var statue in SceneStatues(level))
+            {
+                if (statuesBeforeClone.Contains(statue.GetInstanceID()) || GetStatueRuler(statue) != ruler) continue;
+                ClassicVfxPoolHelper.EnsurePool(statue.swapRulerEffect);
+                ClassicVfxPoolHelper.EnsurePool(statue.swapRulerEffectPlayer);
+                statue.SetRuler(ruler == MonarchType.Gebel ? statue.GebelLevelIndex : statue.ZangetsuLevelIndex);
+            }
+        }
         LogPlacement("Backfill", island, kind, source, template, "CloneInto", x);
     }
+
+    private static MonarchType? GetStatueRuler(UnlockNewRulerStatue statue) =>
+        RulerPatches.GetSandboxStatueRuler(statue) ?? statue.rulerToUnlock;
 
     private static IEnumerable<UnlockNewRulerStatue> SceneStatues(Level level)
     {
@@ -964,12 +1272,12 @@ internal static class ClassicBlockInjector
 
     private static string Describe(Exception exception) => $"{exception.GetType().Name} {Ascii(exception.Message)}";
 
-    private static void LogPlacement(string phase, int island, ClassicBlockKind kind, string source,
+    private static void LogPlacement(string phase, int island, BackfillTarget kind, string source,
         LevelBlock template, string method, float x) =>
         Log(phase, island, kind,
             $"source={source} template={Ascii(template.name)} method={method} posX={x.ToString("0.##", CultureInfo.InvariantCulture)}");
 
-    private static void Log(string phase, int island, ClassicBlockKind kind, string detail, bool warning = false)
+    private static void Log(string phase, int island, BackfillTarget kind, string detail, bool warning = false)
     {
         var message = $"[ClassicBlockInjector] phase={phase} island={island + 1} kind={kind} {detail}";
         if (warning) RuntimeServices.Log?.LogWarning(message);
