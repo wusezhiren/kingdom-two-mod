@@ -1,4 +1,4 @@
-﻿using System.Reflection;
+using System.Reflection;
 using HarmonyLib;
 using Il2CppInterop.Runtime.Injection;
 using KingdomThreeIslands.Core;
@@ -417,8 +417,57 @@ internal static class ArtifactPatches
     private static bool HasEquipped(ItemAbility ability, ItemType item) =>
         ability.CurrentItemType == item && InteropAccessor.IsAlive(ability.CurrentItem) && ability.CurrentItem.itemType == item;
 
+    [HarmonyPatch]
+    private static class ClassicLokiRpcPatch
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            foreach (var name in new[] { "SendTransform", "SendTransformTarget", "SendRevert", "SendCamReset" })
+                if (RulerPatches.FindOptionalTarget(typeof(LokiStaff), name) is { } method) yield return method;
+        }
+
+        private static bool Prefix(LokiStaff __instance)
+        {
+            if (ClassicRoster is null) return true;
+            var player = __instance.GetComponentInParent<Player>();
+            return !AbilityPatches.IsManagedLocalPlayer(player);
+        }
+    }
+
+    [HarmonyPatch(typeof(LokiStaff), nameof(LokiStaff.OnEnable))]
+    private static class ClassicLokiEnablePatch
+    {
+        private static void Prefix(LokiStaff __instance, out Transform? __state)
+        {
+            __state = null;
+            if (ClassicRoster is null) return;
+            var player = __instance.GetComponentInParent<Player>();
+            if (!AbilityPatches.IsManagedLocalPlayer(player) || !InteropAccessor.IsAlive(player!.steed)) return;
+            var holder = __instance.transform.parent;
+            var host = FindHost(player);
+            if (!InteropAccessor.IsAlive(host) ||
+                !InteropAccessor.SameNativeObject(host!._itemOfPowerHolder, holder.gameObject)) return;
+
+            __state = holder;
+            __instance.transform.SetParent(player.steed.transform, false);
+        }
+
+        private static Exception? Finalizer(LokiStaff __instance, Transform? __state, Exception? __exception)
+        {
+            if (InteropAccessor.IsAlive(__state)) __instance.transform.SetParent(__state, false);
+            return __exception;
+        }
+    }
+
     private static void EquipLocal(ItemAbility ability, Player player, ItemType item)
     {
+        if (item == ItemType.LokiItem)
+        {
+            AttachPrefab(ability, player, item);
+            AbilityPatches.BindRuler(ability);
+            return;
+        }
+
         try
         {
             ability.SetRulerItemLocal(item);
@@ -447,12 +496,23 @@ internal static class ArtifactPatches
             return;
         }
 
-        ClearItems(ability);
-        var instance = UnityEngine.Object.Instantiate(prefab!, holder.transform, false);
-        instance._player = player;
-        ability._itemOfPower = instance;
-        ability.CurrentItemType = item;
-        instance.gameObject.SetActive(true);
+        var wasActive = holder!.gameObject.activeSelf;
+        holder.gameObject.SetActive(false);
+        ItemOfPower? instance = null;
+        try
+        {
+            ClearItems(ability);
+            instance = UnityEngine.Object.Instantiate(prefab!, holder.transform, false);
+            instance._player = player;
+            ability._itemOfPower = instance;
+            ability.CurrentItemType = item;
+            instance.gameObject.SetActive(true);
+        }
+        finally
+        {
+            if (wasActive && InteropAccessor.IsAlive(holder)) holder.gameObject.SetActive(true);
+        }
+        if (!InteropAccessor.IsAlive(instance)) return;
         PrewarmItem(instance);
     }
 
@@ -678,6 +738,30 @@ internal static class ArtifactPatches
                 yield return loader;
         }
 
+        private static bool Prefix(ItemAbility __instance, ItemType __0)
+        {
+            if (__0 != ItemType.LokiItem || AbilityPatches.IsCoopTransitioning) return true;
+            try
+            {
+                var player = AbilityPatches.ResolveRulerPlayer(__instance);
+                if (!AbilityPatches.IsManagedLocalPlayer(player) || !InteropAccessor.IsAlive(player) ||
+                    !InteropAccessor.SameNativeObject(FindHost(player!), __instance) ||
+                    !InteropAccessor.IsAlive(__instance._itemOfPowerHolder) ||
+                    !InteropAccessor.IsAlive(FindArtifactPrefab(__0))) return true;
+
+                AttachPrefab(__instance, player!, __0);
+                if (!HasEquipped(__instance, __0)) return true;
+                RuntimeServices.Log?.LogInfo(
+                    $"[ArtifactPatches] intercepted native Loki equip player={(AbilityPatches.IsPlayerTwo(player) ? "P2" : "P1")}");
+                return false;
+            }
+            catch (Exception exception)
+            {
+                RuntimeServices.Interop?.WarnOnce("LokiItem.SetRulerItemLocal", exception.GetType().Name);
+                return true;
+            }
+        }
+
         private static void Postfix(ItemAbility __instance, ItemType __0)
         {
             if (AbilityPatches.IsCoopTransitioning) return;
@@ -756,6 +840,22 @@ internal static class ArtifactPatches
         [HarmonyPatch(nameof(ChangeItemOfPowerShop.UpdateShrineVisuals))]
         [HarmonyPrefix]
         private static void BeforeVisuals(ChangeItemOfPowerShop __instance) => RefreshChoices(__instance);
+
+        [HarmonyPatch(nameof(ChangeItemOfPowerShop.CanSelect), typeof(Player))]
+        [HarmonyPostfix]
+        private static void AfterCanSelect(ChangeItemOfPowerShop __instance, Player __0, ref bool __result)
+        {
+            if (__result || ClassicRoster is not { } roster ||
+                !AbilityPatches.IsManagedLocalPlayer(__0) || !InteropAccessor.IsAlive(__instance) ||
+                !__instance.gameObject.activeInHierarchy || !__0.hasCrown) return;
+
+            RefreshChoices(__instance);
+            var selected = SelectedItem(__instance);
+            if (!roster.HasUnlocked(selected) || selected != __0.equippedItemOfPower) return;
+            var distance = Vector2.Distance(__0.transform.position, __instance.transform.position);
+            if (distance > __instance.playerPayDistance) return;
+            __result = true;
+        }
 
         [HarmonyPatch(nameof(ChangeItemOfPowerShop.CanPay), typeof(Player))]
         [HarmonyPrefix]

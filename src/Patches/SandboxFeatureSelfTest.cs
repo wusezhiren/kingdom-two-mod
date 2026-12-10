@@ -24,7 +24,7 @@ internal static class SandboxFeatureSelfTest
     private const float StepSeconds = 1.1f;
     private const float ObserveSeconds = 1.6f;
     private const float TestCooldownSeconds = 6f;
-    private const float StartupWatchSeconds = 3.8f;
+    private const float StartupWatchSeconds = TestCooldownSeconds + 0.5f;
 
     private static readonly MonarchType[] Models = { MonarchType.Miriam, MonarchType.Gebel, MonarchType.Zangetsu };
 
@@ -275,7 +275,6 @@ internal static class SandboxFeatureSelfTest
         {
             RulerPatches.RepairActiveAbility(_ability!, _player!);
             // Simulate the cooldown elapsing without touching the startup-animation flag.
-            _ability!.nextActivationTime = 0f;
             var canActivate = _ability.CanActivate();
             var startupCleared = _ability.isCooldownAnimationOver;
             if (!startupCleared || !canActivate)

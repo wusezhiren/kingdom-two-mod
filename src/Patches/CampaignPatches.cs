@@ -337,3 +337,18 @@ internal static class CastleUpgradeCapPatch
         return true;
     }
 }
+
+[HarmonyPatch(typeof(PayableWorkshopBarrel), nameof(PayableWorkshopBarrel.CanPay), typeof(Player))]
+internal static class SandboxWorkshopBarrelCanPayPatch
+{
+    [HarmonyPostfix]
+    private static void Postfix(PayableWorkshopBarrel __instance, ref bool __result)
+    {
+        var campaign = RuntimeServices.Campaign;
+        if (!__result || campaign is not { IsClassicCampaign: true, CurrentIslandIndex: 0 } ||
+            RuntimeServices.Config?.EnableIsland1Sandbox.Value != true ||
+            !InteropAccessor.IsAlive(__instance)) return;
+
+        if (__instance._activeBarrels is { Count: > 0 }) __result = false;
+    }
+}

@@ -1,52 +1,53 @@
-# 沙盒测试岛进度与已知问题（2026-12-10）
+# 经典战役第 1 岛沙盒进度
 
-本文记录当前工作区的实现进度、最近一次有效回归结果、尚未闭环的问题和复验步骤。基线提交为 `2743c3c`，本轮改动尚未提交前均以工作区为准。
+更新于 2026 年 12 月 10 日。中文 Windows 实机已完成旧档双人交互、真实付费、君主技能和神器施放回归。君主商店偶发不可选、Loki 失去控制目标后的取消路径、新档 800 宽度仍待闭环。
 
-## 已落地功能
+## 已实现
 
-- 经典战役第 1 岛固定为沙盒测试岛：地图加宽、建筑集中投放，并在建筑全部放置完成后再回填未被占用的树木。
-- 默认坐骑改为狮鹫；`SandboxRemoveAllForest=true` 会移除全岛森林，便于快速扩建；`SkipStartupSplash=true` 跳过主菜单前的片头动画。
-- 沙盒建筑名单包含采石场、铁矿、四类雕像、马厩、贤者屋、投石车、盾牌商店、君主切换神龛、神器切换商店等，并支持旧档补放。
-- 神器与君主默认解锁；12 件神器均可加载、切换和释放技能；君主切换后连续释放技能的问题已修复。
-- 本地分屏合作补丁会自动关闭合作提示框，P1/P2 均可生成并显示独立 HUD 统计。
-- 新增实机自测框架：`BuildingInteractionSelfTest`、`SandboxPaySelfTest`、`SandboxFeatureSelfTest`，可通过 `SandboxPaySelfTest=true` 或 F9 触发。
+- 经典战役第 1 岛提供沙盒布局和旧档建筑补放。建筑集中投放，树木最后回填。`SandboxRemoveAllForest=true` 可关闭森林，`SandboxStartWithGriffin=true` 可默认使用狮鹫，`SkipStartupSplash=true` 可跳过片头。
+- 沙盒提供采石场、铁矿、雕像、马厩、贤者屋、投石车、盾牌商店、君主和神器切换商店。切换商店由城墙扩建后的原版 `ShopPlanner` 放置。
+- 沙盒默认解锁君主和神器。本地分屏自动处理合作提示框，P1 和 P2 各有独立 HUD。F8 运行建筑交互探测，F9 启动真实付费自测。启用 `SandboxPaySelfTest` 后可自动准备分屏并在付费后测试技能和神器。
 
-## 最近一次有效回归
+## 实机回归结果
 
-| 测试 | 结果 |
+| 轮次 | 建筑交互 | 真实付费 | 技能和神器 |
+| --- | --- | --- | --- |
+| 12:22，修复前 | 148 项，双人各 112 项可选、113 项可付费 | 103 通过、0 失败、1 跳过。P2 君主商店实买成功，P2 神器商店不可选 | 君主 2 通过、2 失败。P2 Miriam 和 Gebel 第二次施放未就绪。神器自测计 12 通过，日志仍有外观和 Loki 空引用 |
+| 15:33，广覆盖旧档 | 148 项，144 项活动。双人各 112 项可选、113 项可付费，无双人选择差异、结构缺陷或探测异常 | 101 通过、0 失败、1 跳过。P2 左右油桶各实买 5 金币，各新增一只油桶。P2 君主商店不可选 | 君主 4 通过，神器自测计 12 通过。仍有 `LokiStaff.SendTransform` 空引用 |
+| 15:56，Loki RPC 修补后 | 152 项，106 项活动。双人各 63 项可选、104 项可付费，无双人选择差异、结构缺陷或探测异常 | 46 通过、0 失败、5 跳过。双人神器商店均实买通过。双人君主商店、左右油桶和 P2 护甲商店跳过 | 君主 4 通过，神器自测计 12 通过。Loki 施放后记录约 249.6 秒冷却，未重现 `SendTransform` 空引用。控制目标死亡时仍出现取消异常 |
+
+15:56 轮沿用了前一轮的测试进度，场景中已有油桶，活动目标少于 15:33 轮。油桶的双侧实买证据来自 15:33 轮。付费自测的 `PASS` 允许跳过项，神器自测的通过计数也需要结合原生日志核对。
+
+本机日志已保留。12:22 轮使用 `LogOutput.sandbox-20261210-122144.log` 和 `Player.sandbox-20261210-122144.log`。15:33 轮使用 `.tmp-automation/LogOutput.round4-20261210-153350.log`。15:56 轮使用 `.tmp-automation/LogOutput.regression-20261210-155648.log` 和 `.tmp-automation/Player.regression-20261210-155648.log`。
+
+## 遇到的问题和处理
+
+| 问题 | 处理与验证 |
 | --- | --- |
-| `InteractionSelfTest` | `verdict=PASS`，`rows=148 active=144`，P1/P2 可选建筑各 112，可付费各 113 |
-| `PaySelfTest` | `pass=102 fail=1 skip=1`（工坊油桶判定修复前的版本） |
-| `FeatureSelfTest` | `verdict=PASS`，君主技能 `abilityPass=4 abilityFail=0`，神器 `artifactPass=12 artifactFail=0` |
+| 分屏加入后合作提示框卡住，`timeScale=0` | 自测在 P2 加入后自动确认提示框。双人实机已进入建筑交互和付费阶段 |
+| 建筑升级后访问已销毁对象 | 自测在升级前订阅完成事件，结算时读取新建筑及升级状态。`PayableUpgrade` 实买已通过 |
+| 工坊油桶重复扣款或只查场上实体而漏判入队 | 测试岛工坊在已有油桶在途时禁止继续付费。每个共享油桶目标只分给一位玩家，自测同时比较新实体与投石车队列签名。15:33 轮验证两侧各生成一只油桶，并在购买后进入 `CanPay=false` |
+| 神器商店轮播到当前已装备项时无法选中 | 经典战役允许有皇冠且处于交互距离内的本地玩家选中该选项，同时保留重复装备的付费限制。15:56 轮双人均切换成功，P2 通过商店装备 Loki |
+| 君主切换触发 `Player.GetAppearance` 空引用，第二次技能施放判定提前 | 经典本地君主切换先写入模型字段，再重绑外观和技能。自测等待 6 秒测试冷却及 0.5 秒余量，再检查第二次施放的就绪状态。后续两轮各 4 项通过，旧档未再发现外观空引用 |
+| Loki 装备后缺坐骑引用，施放时缺 RPC header | 经典宿主在持有器禁用时克隆并绑定玩家。`LokiStaff.OnEnable` 期间临时挂到坐骑下，之后还原父级。经典本地玩家的 Loki 跳过原版 RPC 发送调用。15:56 轮已验证装备和施放，取消路径仍待修复 |
+| Session 0 直接启动触发显示分辨率错误 | 通过交互式 `CodexGameLaunch` 计划任务在 Session 1 启动。发送 F8/F9 时定位 `UnityWndClass`，避免按键落到 BepInEx 控制台 |
+| 早期回归在摘要前结束 | 该轮日志停在约 01:11，未留下明确崩溃堆栈。后续旧档回归已跑完三组摘要 |
 
-已确认修复：升级后读取已销毁对象的空引用、`PayableUpgrade` 真实升级、`GemGuard`、Cabin、Statue、Shield、Workshop、Catapult、反神器商店的 P1/P2 付费路径、P1/P2 连续两次技能释放，以及分屏提示框导致的 `timeScale=0` 卡死。
+## 待修复和验收
 
-## 本轮已改但尚未复验
-
-- `P2:PayableWorkshopBarrel:Barrel:Left` 曾出现“扣钱但场上油桶数量不变”。判定已改为同时检查 `Catapult.queuedOilBarrels` 与 `_oilQueueIndex` 的队列签名 `CatapultQueueSignature()`，油桶结算观察窗口从 1.2 秒延长到 3 秒。代码已编译并部署，但还没有跑出有效的完整回归。
-- 已给 `BuildingInteractionSelfTest` 的每行诊断增加 `crown=` 字段，用于判断 P2 建筑不可交互是否与 P2 没有皇冠有关；该诊断尚未在最新 DLL 上跑出结果。
-
-## 已知问题
-
-| 问题 | 当前状态 |
+| 项目 | 下一步与通过条件 |
 | --- | --- |
-| P2 工坊油桶付费 | 旧结果扣钱后 `barrels 2->2 new=0`；新队列判定待完整回归确认 |
-| P2 君主切换商店不可选 | `selected=False/True`、`playerSelected=True`，但 `canSelect=False`；P1 正常，P2 神器商店正常 |
-| 2P 部分建筑不能交互 | 可能与 P2 皇冠状态有关；需读取最新日志中的 `crown=True/False` 后再决定同步皇冠还是调整测试范围 |
-| 上一轮 run4 提前退出 | BepInEx 日志停在约 `01:11:38`，`Player.log` 未见明确崩溃异常；需重启后确认是否偶发 |
-| 编译警告 | `SandboxFeatureSelfTest.cs` 仍有 4 个 nullable 警告，不影响 0 error 构建 |
+| 君主商店偶发不可选 | 对比 P1/P2 靠近商店时的皇冠、原版锁定原因、轮播选项、当前君主和 `CanSelect`/`CanPay`。确认可选中商店、轮播到不同君主，并各实付完成一次切换。12:22 轮已通过，15:56 轮双人均跳过，单次成功不足以结案 |
+| Loki 控制目标死亡时抛出 `ArgumentNullException` | 15:56 轮堆栈为 `Troll.HandleOnDeath` → `LokiStaff.ReleaseControl` → `LokiStaff.CancelAbility` → `StopCoroutine`。核对切换神器或销毁宿主时，受控单位和计时协程的清理顺序。实测主动取消、目标死亡、切换神器三条路径均能恢复君主和镜头，并检查两个运行日志 |
+| 新档 800 宽度 | 用隔离存档创建中文经典战役。核对 `sandboxConfig width=…->800` 和实际生成的 `levelWidth=800`，检查生成日志及建筑布局。已加载的旧档宽度为 400 |
 
-## 当前环境与产物
+## 构建与复验
 
-- 最新部署 DLL：`BepInEx\plugins\KingdomThreeIslands.dll`，大小 `395264`，时间 `2026-12-10 01:10:38`。
-- 测试存档备份：`%LOCALAPPDATA%Low\noio\KingdomTwoCrowns\Release\global-v35.pretest-20261210-0115.bak`。
-- 当前配置 `SandboxPaySelfTest=true`，提交前或交付前应改回 `false`。
-- 游戏进程当前已退出；需要重新启动最新 DLL 才能继续回归。
+```powershell
+dotnet build -c Release -p:GameDir='C:\Program Files (x86)\Steam\steamapps\common\Kingdom Two Crowns' --no-restore
+```
 
-## 复验步骤
-
-1. 恢复 `global-v35` 测试存档并启动游戏，进入经典战役第 1 岛。
-2. 等待日志出现 `[PaySelfTest] summary`、`[FeatureSelfTest] summary`、`[InteractionSelfTest] summary`。
-3. 目标结果：`PaySelfTest pass=104 fail=0`；若仍失败，检查工坊油桶行的 `catapult` 与 `queues` 诊断。
-4. 检查 P2 行的 `crown=`；确认 `ChangeRulerShop.CanSelect` 在 P2 下的失败原因。
-5. 收尾时停止游戏、恢复 `global-v35`、将 `SandboxPaySelfTest` 改回 `false`，重新编译并部署最终 DLL。
+- 最新完整构建为 0 错误、5 个警告，包含 1 个程序集引用元数据警告和 4 个自测 nullable 警告。已部署的 `BepInEx/plugins/KingdomThreeIslands.dll` 与本地 Release 产物 SHA-256 一致。
+- 自测前备份 `AppData/LocalLow/noio/KingdomTwoCrowns/Release/global-v35` 和 Mod 配置，从同一基线启动各轮测试。真实付费会改变钱包、建筑、库存和地图进度。新档验证使用隔离槽位或隔离存档并保护 Steam 云存档。
+- 每轮保留 `[InteractionSelfTest]`、`[PaySelfTest]` 和 `[FeatureSelfTest]` 摘要以及 `Player.log`。逐项核对跳过原因，并检查原生异常和实际购买、切换或施放结果。
+- 当前游戏已退出。`global-v35` 与本轮基准备份 `global-v35.pretest-continued-20261210-141852.bak` 的 SHA-256 一致，`SandboxPaySelfTest=false` 已确认。

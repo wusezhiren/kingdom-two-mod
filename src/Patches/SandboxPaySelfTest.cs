@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using KingdomThreeIslands.Core;
@@ -334,7 +334,7 @@ internal static class SandboxPaySelfTest
     }
 
     private static bool IsExclusive(string type) => type is nameof(Cabin) or nameof(Statue) or
-        nameof(PayableShield) or nameof(Wharf) or nameof(PayableUpgrade);
+        nameof(PayableShield) or nameof(Wharf) or nameof(PayableUpgrade) or nameof(PayableWorkshopBarrel);
 
     private static bool IsGlobalOneShot(string familyKey) =>
         familyKey.StartsWith(nameof(Cabin) + "|", StringComparison.Ordinal) ||
@@ -566,6 +566,7 @@ internal static class SandboxPaySelfTest
                 $"playerSelected={InteropAccessor.SameNativeObject(target.Player.selectedPayable, target.Payable)} " +
                 $"canSelect={SafeBool(() => target.Payable.CanSelect(target.Player))} " +
                 $"canPay={SafeBool(() => target.Payable.CanPay(target.Player))} " +
+                $"barrelState={DescribeWorkshopBarrel(target.Payable)} " +
                 $"{DescribeSnapshot(_snapshot)}");
         }
         catch (Exception exception)
@@ -809,6 +810,25 @@ internal static class SandboxPaySelfTest
         $"shield={snapshot.ShieldStatus} level={snapshot.ParentLevel} next={snapshot.NextPrefab} " +
         $"ruler={snapshot.RulerModel}/{snapshot.RulerIndex} item={snapshot.EquippedItem} " +
         $"selectedItem={snapshot.SelectedItem} chestGems={snapshot.ChestGems}";
+
+    private static string DescribeWorkshopBarrel(Payable payable)
+    {
+        if (payable.TryCast<PayableWorkshopBarrel>() is not { } barrel) return "none";
+        try
+        {
+            var counterpart = barrel.catapultCounterpart;
+            var catapult = InteropAccessor.IsAlive(counterpart) ? counterpart!.catapult : null;
+            return $"side={barrel.side} active={barrel._activeBarrels?.Count ?? -1} " +
+                $"catapultActive={barrel._catapultActive} builtAt={barrel._timeCatapultBuilt:0.###} " +
+                $"counterpart={(InteropAccessor.IsAlive(counterpart) ? counterpart!.gameObject.name : "none")} " +
+                $"counterpartCatapult={(InteropAccessor.IsAlive(catapult) ? catapult!.gameObject.name : "none")} " +
+                $"prefab={(InteropAccessor.IsAlive(barrel.rollableBarrelPrefab) ? barrel.rollableBarrelPrefab!.gameObject.name : "none")}";
+        }
+        catch (Exception exception)
+        {
+            return "error:" + exception.GetType().Name;
+        }
+    }
 
     private static string DescribeTransition(Snapshot? before, Snapshot after)
     {

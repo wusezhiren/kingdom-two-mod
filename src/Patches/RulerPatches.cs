@@ -947,15 +947,21 @@ internal static class RulerPatches
     [HarmonyPatch(typeof(Player), nameof(Player.model), MethodType.Setter)]
     private static class PlayerModelSetterFallbackPatch
     {
-        private static void Prefix(Player __instance, MonarchType value)
+        private static bool Prefix(Player __instance, MonarchType value)
         {
+            if (!CampaignPatches.IsClassicBiomeActive() || !InteropAccessor.IsAlive(__instance)) return true;
+            if (!RulerRosterModel.Contains(value) || !AbilityPatches.IsManagedLocalPlayer(__instance)) return true;
             try
             {
                 PrepareModelSwitch(__instance, value);
+                __instance._model = value;
+                RebindLocalRuler(__instance);
+                return false;
             }
             catch (Exception exception)
             {
                 WarnStep("PrepareModelSwitch", exception);
+                return true;
             }
         }
 
