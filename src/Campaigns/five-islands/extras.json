@@ -1,0 +1,19 @@
+{
+  "items": [
+    {"id":"potion-house", "kind":"building", "label":"药水屋", "width":3},
+    {"id":"fire", "kind":"hermit", "label":"火贤者", "width":2},
+    {"id":"gebel", "kind":"ruler", "label":"吉贝尔", "width":2},
+    {"id":"alfred", "kind":"ruler", "label":"阿尔弗雷德", "width":2},
+    {"id":"zangetsu", "kind":"ruler", "label":"斩月", "width":2},
+    {"id":"cat-cart", "kind":"mount", "key":"CatCart", "label":"猫车", "width":2},
+    {"id":"day-night", "kind":"mount", "key":"DayNight", "label":"昼夜马", "width":2},
+    {"id":"sleipnir", "kind":"mount", "key":"Sleipnir", "label":"八足神马", "width":2},
+    {"id":"cerberus", "kind":"mount", "key":"Cerberus", "label":"地狱三头犬", "width":2},
+    {"id":"thor", "kind":"artifact", "label":"雷神锤", "width":3},
+    {"id":"ra", "kind":"artifact", "label":"拉神法杖", "width":3},
+    {"id":"hephaestus", "kind":"artifact", "label":"赫菲斯托斯之锤", "width":3},
+    {"id":"heimdall", "kind":"artifact", "label":"传送号角", "width":3},
+    {"id":"hel", "kind":"artifact", "label":"海拉战利品", "width":3},
+    {"id":"anubis", "kind":"artifact", "label":"阿努比斯连枷", "width":3}
+  ]
+}

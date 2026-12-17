@@ -1,0 +1,131 @@
+using System.Reflection;
+
+namespace KingdomThreeIslands.Patches
+{
+    internal static partial class CampaignProbePatches
+    {
+        internal static bool? Installed => _session is { } s ? s.Saves != null : null;
+        private static class SaveInterop
+        {
+            internal static bool Matches(Module module) => module == typeof(Game).Module;
+            internal static bool Matches(Module module, MethodInfo serialize, MethodInfo save, MethodInfo callback, MethodInfo wrapper) =>
+                serialize.Module == module && save.Module == module && callback.Module == module && wrapper.Module == module;
+        }
+    }
+}
+namespace KingdomThreeIslands.Core
+{
+    internal static class MenuProbeSnapshot
+    {
+        public static bool TryReadViewport(UI.SaveSlotsMenu menu, out int viewport, out string status, out bool closed)
+        {
+            viewport = menu.Offset;
+            status = "visible-by-canvas-group";
+            closed = false;
+            return true;
+        }
+        public static bool? TryReadSlot(SaveDataPanel panel, int viewport, out string text, out bool clipped)
+        {
+            panel.BeforeRead?.Invoke();
+            var y = panel._slotIndex * 20 - viewport;
+            text = panel.currentTextValue;
+            return new ProbeSampling.Bounds(1, y, 99, y + 20).Fits(new(0, 0, 100, 100), 100, 100, out clipped);
+        }
+    }
+}
+namespace UnityEngine.UI { public class Text { public string text => ""; public bool isActiveAndEnabled => false; } }
+public partial class BiomeSelect
+{
+    public int _selectedDifficultyIndex, _activeDifficultySelectorIndex, DifficultyIndex;
+    public List<BiomeSelect> _difficultySelectorsList => throw new NotSupportedException();
+    public List<UnityEngine.UI.Text> _difficultyTexts => throw new NotSupportedException();
+    public void ChangeSelectedDifficulty(Side side, bool value) => throw new NotSupportedException();
+}
+public enum Side { }
+namespace Coatsink.Common { public enum SaveLoadResult { } }
+namespace Il2CppSystem { public class Action<T> { } public class Nullable<T> { } }
+public class Game
+{
+    public class __c { public void __Run_b__124_8(Coatsink.Common.SaveLoadResult value) => throw new NotSupportedException(); }
+}
+public class IslandSaveData
+{
+    public static void SerializeObjects(Il2CppSystem.Nullable<int> land) => throw new NotSupportedException();
+}
+public class NetworkBigBoss
+{
+    public IntPtr Pointer { get; set; }
+    public CampaignSaveData? _clientCampaignStub;
+    public GlobalSaveData? _clientGlobalStub;
+    public static Func<NetworkBigBoss?> Read = () => null;
+    public static NetworkBigBoss? _inst => Read();
+}
+public class CampaignSaveData
+{
+    public IntPtr Pointer { get; init; } = 3;
+    public int realStartDateTime, biomeIndex, challengeId, currentLand, difficultyLevel;
+    public void ApplyToScene() => throw new NotSupportedException();
+}
+public class Rows
+{
+    public IntPtr Pointer => (IntPtr)2;
+    public int _version;
+    public int _size => 10;
+    public Rows _items => this;
+    public int Length => 10;
+    public readonly CampaignSaveData?[] Values = new CampaignSaveData?[10];
+    public Action<int>? BeforeRead;
+    public Rows() => Values[0] = new();
+    public CampaignSaveData? this[int i]
+    {
+        get { BeforeRead?.Invoke(i); return Values[i]; }
+    }
+}
+public class GlobalSaveData
+{
+    public class __c__DisplayClass90_0
+    {
+        public void _SaveAsync_b__0(Coatsink.Common.SaveLoadResult result) => throw new NotSupportedException();
+    }
+    public IntPtr Pointer => (IntPtr)1;
+    public int _currentCampaign, _currentChallenge;
+    private static GlobalSaveData loadedRoot = null!;
+    public static int RootReads { get; private set; }
+    public static GlobalSaveData _loaded
+    {
+        get { RootReads++; return loadedRoot; }
+        set => loadedRoot = value;
+    }
+    public Rows campaigns { get; } = new();
+    public int currentCampaign { set => throw new NotSupportedException(); }
+    public CampaignSaveData CreateNewCampaign(int slot, int challenge) => throw new NotSupportedException();
+    public void SaveAsync(Il2CppSystem.Action<Coatsink.Common.SaveLoadResult> callback) => throw new NotSupportedException();
+}
+public class SaveDataPanel
+{
+    public IntPtr Pointer { get; init; }
+    public Action? BeforeRead;
+    public int _slotIndex;
+    public UI.SaveSlotsMenu parentMenu { get; init; } = null!;
+    public SaveDataPanel SlotNum => this;
+    public UnityEngine.UI.Text TextComponent => new();
+    public string currentTextValue => $"Save Slot {_slotIndex + 1}";
+    public SaveDataPanel gameObject => this;
+    public bool activeInHierarchy => false;
+    public int GetInstanceID() => Pointer.ToInt32();
+    public void Setup(int slot) => throw new NotSupportedException();
+}
+namespace UI
+{
+    public class SaveSlotsMenu
+    {
+        public IntPtr Pointer { get; init; }
+        public int Offset;
+        public (int ResultState, int CampaignIndex) Result => throw new NotSupportedException();
+        public List<SaveDataPanel> _saveDataPanels { get; } = new();
+        public void LoadCampaign(int slot) => throw new NotSupportedException();
+        public void StartNewCampaign(int slot) => throw new NotSupportedException();
+        public void RestartCampaign(int slot) => throw new NotSupportedException();
+        public void OnBackButtonClick() => throw new NotSupportedException();
+    }
+}

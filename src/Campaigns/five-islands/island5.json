@@ -1,0 +1,10 @@
+{
+  "sites": [
+    {"item":"core.camp", "count":3},
+    {"item":"core.chest", "diamonds":5},
+    {"item":"extras.cerberus", "marker":8},
+    {"item":"extras.anubis"},
+    {"item":"core.horn", "marker":2},
+    {"item":"core.portal", "pairs":3}
+  ]
+}

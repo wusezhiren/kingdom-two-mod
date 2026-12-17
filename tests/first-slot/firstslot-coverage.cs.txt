@@ -1,0 +1,209 @@
+using static KingdomThreeIslands.Models.FirstSlotWritePolicy;
+using static KingdomThreeIslands.Models.FirstSlotBackupCoverage;
+
+const string context = "synthetic/profile/operation";
+var request = new Request(Operation.CreateModCampaign, 7, context, Guid.NewGuid(), 0, CreationPath.Ordinary, SelectedDifficulty: 2);
+var proof = new EvidenceReference("mapping", context, EvidencePurpose.SlotMapping);
+var mapping = new VerifiedUiSlotMapping(1, 7, proof);
+var scope = new Scope(context, 7, "source", "archive");
+var layout = new Layout(scope, "layout", LayoutKind.OrdinaryCampaignV35, new[] { 1, 0 });
+var limit = new LandLimit(scope, "table", 2);
+var inventory = new Inventory(scope, "scan", true,
+    new[] { "global-v35", "island-v35-c7-l0" }, new[] { "island-v35-c7-l0", "global-v35" });
+var hash = new Fingerprint(42, new string('a', 64));
+var global = new Entry(scope, "shared", "global-v35", Role.SharedBackupOnly, Presence.Present, hash, hash);
+var island = global with { Name = "island-v35-c7-l0", Role = Role.Island, EvidenceId = "main" };
+var temp = new Entry(scope, "absence", island.Name + "-temp", Role.Temporary, Presence.ConfirmedAbsent, null, null);
+var missing = temp with { Name = "island-v35-c7-l1", Role = Role.Island };
+var otherTemp = temp with { Name = missing.Name + "-temp" };
+var globalTemp = temp with { Name = "global-v35-temp" };
+var entries = new[] { global, island, temp, missing, otherTemp, globalTemp };
+Result Evaluate(Request? r, VerifiedUiSlotMapping? m, Layout? l, Entry[]? e) =>
+    KingdomThreeIslands.Models.FirstSlotBackupCoverage.Evaluate(r, m, l, e, limit, inventory);
+Result Inspect(LandLimit? bound, Inventory? scan, Entry[]? manifest = null, Layout? table = null) =>
+    KingdomThreeIslands.Models.FirstSlotBackupCoverage.Evaluate(request, mapping, table ?? layout, manifest ?? entries, bound, scan);
+int count = 0;
+void Check(Result result, bool complete = false, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+{
+    if (result.Complete != complete || string.IsNullOrWhiteSpace(result.Reason))
+        throw new Exception($"Unexpected coverage result at line {line}: {result.Reason}");
+    count++;
+}
+Result Replace(int index, Entry entry)
+{
+    var copy = entries.ToArray();
+    copy[index] = entry;
+    return Evaluate(request, mapping, layout, copy);
+}
+
+Check(Evaluate(request, mapping, layout, entries.Reverse().ToArray()), true);
+// 同时漏报不存在的 land 1 及其两条记录：两根实际枚举均不变。
+var reduced = new[] { global, island, temp, globalTemp };
+var one = layout with { Lands = new[] { 0 } };
+Check(Inspect(limit, inventory, reduced, one));
+Check(Inspect(limit with { MaxBiomeIslands = 1 }, inventory, reduced, one), true);
+Check(Inspect(null, inventory, reduced, one));
+Check(Inspect(null, inventory));
+Check(Inspect(limit, null));
+foreach (var bad in new[] { limit with { MaxBiomeIslands = 0 }, limit with { MaxBiomeIslands = -1 },
+    limit with { MaxBiomeIslands = int.MaxValue }, limit with { EvidenceId = " " },
+    limit with { EvidenceId = layout.EvidenceId }, limit with { Scope = scope with { NativeSlot = 8 } } })
+    Check(Inspect(bad, inventory));
+foreach (var bad in new[] { inventory with { Complete = false }, inventory with { EvidenceId = "" },
+    inventory with { EvidenceId = limit.EvidenceId }, inventory with { Scope = scope with { ContextId = "other" } },
+    inventory with { Originals = null! }, inventory with { Backups = null! },
+    inventory with { Originals = new[] { global.Name } }, inventory with { Backups = new[] { island.Name } } })
+    Check(Inspect(limit, bad));
+foreach (var extra in new[] { global.Name, missing.Name, globalTemp.Name, temp.Name, otherTemp.Name,
+    "island-v35-c7-l2", "island-v35-c7-l2-temp", "global-v35.bak", "island-v35-c7-l0-old",
+    "island-v35-c8-l0", "challenge-v35-c7-l0", "island-v35-c7-l0-demo", "../global-v35", null })
+{
+    Check(Inspect(limit, inventory with { Originals = inventory.Originals.Append(extra!).ToArray() }));
+    Check(Inspect(limit, inventory with { Backups = inventory.Backups.Append(extra!).ToArray() }));
+}
+foreach (var residue in new[] { temp, otherTemp, globalTemp })
+{
+    var both = inventory with { Originals = inventory.Originals.Append(residue.Name).ToArray(),
+        Backups = inventory.Backups.Append(residue.Name).ToArray() };
+    Check(Inspect(limit, both, entries.Select(e => e == residue ? e with
+        { State = Presence.Present, Original = hash, Backup = hash } : e).ToArray()));
+}
+foreach (var d in new int?[] { null, -1, 5 })
+    Check(Evaluate(request with { SelectedDifficulty = d }, mapping, layout, entries));
+Check(Evaluate(request with { Challenge = 1 }, mapping, layout, entries));
+Check(Evaluate(request with { Challenge = null }, mapping, layout, entries));
+Check(Evaluate(request with { Path = CreationPath.Unknown }, mapping, layout, entries));
+Check(Evaluate(null, mapping, layout, entries));
+Check(Evaluate(request with { Operation = Operation.VanillaCampaign }, mapping, layout, entries));
+Check(Evaluate(request with { NativeSlot = null }, mapping, layout, entries));
+Check(Evaluate(request, null, layout, entries));
+Check(Evaluate(request, mapping with { NativeSlot = 0 }, layout, entries));
+Check(Evaluate(request, mapping with { UiSlot = 2 }, layout, entries));
+Check(Evaluate(request, mapping with { Evidence = null! }, layout, entries));
+foreach (var bad in new[] { proof with { Purpose = EvidencePurpose.UiPanelObservation },
+    proof with { ContextId = "other" }, proof with { SourceId = " " } })
+    Check(Evaluate(request, mapping with { Evidence = bad }, layout, entries));
+Check(Evaluate(request, mapping, null, entries));
+foreach (var bad in new[] { layout with { Kind = 0 }, layout with { Kind = (LayoutKind)99 },
+    layout with { EvidenceId = "" }, layout with { Scope = null! }, layout with { Lands = null! },
+    layout with { Lands = Array.Empty<int>() }, layout with { Lands = new[] { 0, 0 } },
+    layout with { Lands = new[] { -1, 0 } }, layout with { Lands = new[] { 0, 2 } } })
+    Check(Evaluate(request, mapping, bad, entries));
+foreach (var bad in new[] { scope with { NativeSlot = 8 }, scope with { ContextId = "other" },
+    scope with { OriginalRootId = "" }, scope with { BackupRootId = "SOURCE" }, scope with { BackupRootId = "../archive" } })
+    Check(Evaluate(request, mapping, layout with { Scope = bad }, entries.Select(e => e with { Scope = bad }).ToArray()));
+Check(Evaluate(request, mapping, layout, null));
+Check(Evaluate(request, mapping, layout, entries.Append(global).ToArray()));
+for (int i = 0; i < entries.Length; i++)
+    Check(Evaluate(request, mapping, layout, entries.Where((_, j) => j != i).ToArray()));
+Check(Replace(0, null!));
+Check(Replace(0, global with { Role = Role.Island }));
+Check(Replace(0, global with { State = Presence.ConfirmedAbsent, Original = null, Backup = null }));
+Check(Replace(0, global with { Backup = null }));
+Check(Replace(1, missing));
+Check(Replace(1, island with { Scope = scope with { BackupRootId = "other" } }));
+Check(Replace(1, island with { Scope = scope with { ContextId = "other" } }));
+foreach (var name in new[] { null, "island-v35-c8-l0", "island-v35-c07-l0", "island-v35-c7-l0-demo",
+    "challenge-v35-c7-l0", "../" + island.Name, "dir\\" + island.Name, island.Name + "\0" })
+    Check(Replace(1, island with { Name = name! }));
+Check(Replace(1, island with { Original = null }));
+Check(Replace(1, island with { Backup = hash with { Length = 41 } }));
+Check(Replace(1, island with { Backup = hash with { Sha256 = new string('b', 64) } }));
+foreach (var bad in new[] { hash with { Length = -1 }, hash with { Sha256 = null! },
+    hash with { Sha256 = "abc" }, hash with { Sha256 = new string('x', 64) } })
+    Check(Replace(1, island with { Original = bad, Backup = bad }));
+Check(Replace(2, temp with { State = Presence.Present, Original = hash, Backup = hash }));
+Check(Replace(2, temp with { Backup = hash }));
+Check(Replace(2, temp with { State = 0 }));
+Check(Replace(3, missing with { Original = hash }));
+Check(Replace(3, missing with { EvidenceId = " " }));
+// 已占用槽：独立构造确认时的侧文件摘要，不从待检查的记录生成。
+var op = request.OperationId;
+var binding = new Binding(op, new object(), new object());
+var overwrite = request with { Path = CreationPath.IndependentFiveIslandOverwrite, Binding = binding };
+EvidenceReference Evidence(EvidencePurpose purpose) => new(purpose.ToString(), context, purpose, binding);
+var verified = mapping with { Evidence = Evidence(EvidencePurpose.SlotMapping) };
+var canonical = "first-slot-sides-v1\nisland-v35-c7-l0\t42\t" + new string('A', 64) +
+    "\nisland-v35-c7-l0-temp\tabsent\nisland-v35-c7-l1\tabsent\nisland-v35-c7-l1-temp\tabsent\n";
+var snapshot = new Snapshot("slot-content", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+    System.Text.Encoding.UTF8.GetBytes(canonical))));
+var observed = new SlotObservation(op, 7, SlotState.Occupied, 0, overwrite.Path,
+    Evidence(EvidencePurpose.OccupiedSlot), true, snapshot);
+var facts = new Facts(verified, null, new(Evidence(EvidencePurpose.PreserveOtherSlots)),
+    new(7, Evidence(EvidencePurpose.FirstSlotSideFiles)), new(op, 3, 10, Evidence(EvidencePurpose.NativeSlotRange), true), observed);
+var intent = new OverwriteIntent(overwrite, 1, snapshot, Evidence(EvidencePurpose.OverwriteConfirmation));
+var bound = new OverwriteBinding(overwrite, verified, snapshot);
+Result Occupied(Facts? evidence, OverwriteIntent? confirmation, OverwriteBinding? link, Entry[]? rows = null)
+{
+    var target = scope with { Overwrite = link };
+    return EvaluateOverwrite(overwrite, evidence, confirmation, layout with { Scope = target },
+        (rows ?? entries).Select(e => e with { Scope = target }).ToArray(),
+        limit with { Scope = target }, inventory with { Scope = target });
+}
+Check(Occupied(facts, intent, bound, entries.Reverse().ToArray()), true);
+Check(Evaluate(overwrite, verified, layout, entries));
+Check(Occupied(facts, null, bound));
+Check(Occupied(facts, intent with { UiSlot = 2 }, bound));
+Check(Occupied(facts, intent with { Original = snapshot with { ContentDigest = "changed" } }, bound));
+Check(Occupied(facts, intent with { Request = overwrite with { OperationId = Guid.NewGuid() } }, bound));
+Check(Occupied(facts, intent, null));
+Check(Occupied(facts, intent, bound with { Mapping = verified with { NativeSlot = 8 } }));
+Check(Occupied(facts, intent, bound with { Mapping = verified with { Evidence = verified.Evidence with { SourceId = "other" } } }));
+Check(Occupied(facts, intent, bound with { Request = overwrite with { SelectedDifficulty = 3 } }));
+Check(Occupied(facts, intent, bound with { Request = overwrite with { Binding = new Binding(op, binding.Selection, new object()) } }));
+Check(Occupied(facts, intent, bound with { Original = snapshot with { ContentDigest = "stale" } }));
+Check(Occupied(facts with { GlobalPreservation = null }, intent, bound));
+Check(Occupied(facts with { SideFileDestinations = null }, intent, bound));
+Check(Occupied(facts with { Range = facts.Range! with { CompleteQuery = false } }, intent, bound));
+Check(Occupied(facts with { Observation = observed with { QuerySucceeded = false } }, intent, bound));
+Check(Occupied(facts with { Backup = new(7, Evidence(EvidencePurpose.FirstSlotBackup), Guid.NewGuid(), snapshot) }, intent, bound));
+Check(Occupied(facts, intent, bound, reduced));
+Check(Occupied(facts, intent, bound, entries.Where(e => e != globalTemp).ToArray()));
+var changed = hash with { Sha256 = new string('b', 64) };
+Check(Occupied(facts, intent, bound, entries.Select(e => e == island ? e with { Original = changed, Backup = changed } : e).ToArray()));
+// 与 islands.mjs 共用 sha256sum 独立预计算的向量；只计算单文件指纹，不在测试中重建摘要。
+const string vectorDigest = "AE77367C41E97E7772E1072AF6073A9C8E4979CA57C86681097CD69EF7BA77DD";
+Result Vector(string digest, string[]? extra = null, string[]? extraBackup = null, bool complete = true)
+{
+    var req = overwrite with { NativeSlot = 0 };
+    var map = verified with { NativeSlot = 0 };
+    var snap = new Snapshot("slot-content", digest);
+    var observation = new SlotObservation(op, 0, SlotState.Occupied, 0, req.Path,
+        Evidence(EvidencePurpose.OccupiedSlot), true, snap);
+    var evidence = new Facts(map, null, facts.GlobalPreservation,
+        new(0, Evidence(EvidencePurpose.FirstSlotSideFiles)), new(op, 0, 10, Evidence(EvidencePurpose.NativeSlotRange), true), observation);
+    var target = new Scope(context, 0, "source", "archive", new OverwriteBinding(req, map, snap));
+    var lands = Enumerable.Range(0, 11).ToArray();
+    var rows = new List<Entry> { global with { Scope = target }, globalTemp with { Scope = target } };
+    foreach (int land in lands)
+    {
+        var name = FormattableString.Invariant($"island-v35-c0-l{land}");
+        var bytes = land switch { 2 => Convert.FromHexString("00ff02"), 10 => Convert.FromHexString("0a0080ff"), _ => null };
+        var file = bytes == null ? null : new Fingerprint(bytes.Length,
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)));
+        rows.Add(new Entry(target, name, name, Role.Island,
+            file == null ? Presence.ConfirmedAbsent : Presence.Present, file, file));
+        rows.Add(temp with { Scope = target, Name = name + "-temp" });
+    }
+    var names = new[] { global.Name, "island-v35-c0-l2", "island-v35-c0-l10" };
+    return EvaluateOverwrite(req, evidence, intent with { Request = req, Original = snap },
+        layout with { Scope = target, Lands = lands }, rows.ToArray(),
+        new LandLimit(target, "table", 11), SelectV35Targets(new Inventory(target, "scan", complete,
+            names.Concat(extra ?? Array.Empty<string>()).ToArray(),
+            names.Concat(extraBackup ?? Array.Empty<string>()).ToArray())));
+}
+Check(Vector(vectorDigest), true);
+var unrelated = new[] { "island-v35-c1-l0", "island-v35-c9-l10", "demo-island-v35-c0-l0", "island-v35-ch1-l0",
+    "steam_autocloud.vdf", "global-v35.pretest-20261213-1000.bak", "global-v35.pretest-20261213-100000.bak",
+    "global-v35.pretest-continued-20261213-100000.bak" };
+Check(Vector(vectorDigest, unrelated), true);
+Check(Vector(vectorDigest, unrelated, complete: false));
+foreach (var other in unrelated) Check(Vector(vectorDigest, unrelated, new[] { other }));
+foreach (var invalid in new[] { "global-v35-temp", "island-v35-c0-l2", "island-v35-c0-l1", "island-v35-c0-l11",
+    "island-v35-c10-l0", "island-v35-c1-l0-temp", "island-v35-ch0-l0", "island-v35-ch9999999999-l0",
+    "island-v35-c01-l0", "island-v35-c1-l0\n", "../global-v35", "unknown", "", "steam_autocloud.vdf-temp",
+    "STEAM_AUTOCLOUD.VDF", "global-v35.bak", "global-v35.pretest-20261213-100000.bak-temp",
+    "global-v35.pretest-20260230-100000.bak", "global-v35.pretest-continued-20261213-1010.bak" })
+    Check(Vector(vectorDigest, new[] { invalid }));
+Check(Vector("B" + vectorDigest.Substring(1)));
+Console.WriteLine($"First-slot backup coverage: {count} cases passed.");

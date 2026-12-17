@@ -1,0 +1,94 @@
+using KingdomThreeIslands.Models;
+using static KingdomThreeIslands.Models.FirstSlotGlobalDocumentStatus;
+using static KingdomThreeIslands.Models.FirstSlotGlobalDocumentReason;
+
+const string Baseline = """{"campaigns":[null]}""";
+const int CharLimit = 16 * 1024 * 1024;
+int passed = 0;
+
+void Check(string name, string? before, string? after, FirstSlotGlobalDocumentStatus status, FirstSlotGlobalDocumentReason reason)
+{
+    var result = FirstSlotGlobalDocumentComparer.Compare(before, after);
+    if (result != new FirstSlotGlobalDocumentResult(status, reason))
+        throw new Exception($"FAIL {name}: {result}");
+    passed++;
+    Console.WriteLine($"PASS {name}");
+}
+
+void Match(string name, string before, string after) => Check(name, before, after, UnchangedOutsideFirstSlot, OutsideFirstSlotMatches);
+void Diff(string name, string before, string after) => Check(name, before, after, Changed, OutsideFirstSlotDiffers);
+void Bad(string name, string? input, FirstSlotGlobalDocumentReason reason) => Check(name, Baseline, input, Unverifiable, reason);
+string Doc(string slots, string shared = "") => "{\"campaigns\":[" + slots + "]" + shared + "}";
+
+Match("only-first-with-unknown-component-text", Doc("{\"componentData\":\"opaque-A\",\"unmapped\":{\"value\":1}},{}"), Doc("{\"componentData\":\"opaque-B\",\"newUnknown\":[2]},{}"));
+Match("first-may-change-type", Baseline, Doc("false"));
+Diff("later-slot-deep-single-field", Doc("null,{\"island\":{\"meta\":{\"day\":1}}}"), Doc("null,{\"island\":{\"meta\":{\"day\":2}}}"));
+Diff("later-slot-object-component-value", Doc("null,{\"objects\":[{\"componentData\":\"{not parsed:\",\"n\":1}]}"), Doc("null,{\"objects\":[{\"componentData\":\"{not parsed:\",\"n\":2}]}"));
+Diff("later-slot-component-text", Doc("null,{\"objects\":[{\"componentData\":\"opaque-A\"}]}"), Doc("null,{\"objects\":[{\"componentData\":\"opaque-B\"}]}"));
+Diff("later-slot-reorder", Doc("null,{},[]"), Doc("null,[],{}"));
+Diff("later-nested-array-reorder", Doc("null,{\"items\":[0,1]}"), Doc("null,{\"items\":[1,0]}"));
+Check("later-slot-add", Baseline, Doc("null,{}"), Changed, CampaignCountDiffers);
+Check("later-slot-remove", Doc("null,{}"), Baseline, Changed, CampaignCountDiffers);
+Diff("shared-prefs-index-zero", Doc("null", ",\"prefs\":[false,true]"), Doc("null", ",\"prefs\":[true,true]"));
+Diff("shared-challenges-index-zero", Doc("null", ",\"challenges\":[1,0]"), Doc("null", ",\"challenges\":[0,0]"));
+Diff("nested-campaigns-index-zero-not-exempt", Doc("null,{\"campaigns\":[0]}"), Doc("null,{\"campaigns\":[1]}"));
+Diff("unknown-top-add", Baseline, Doc("null", ",\"extra\":true"));
+Diff("unknown-top-remove", Doc("null", ",\"extra\":true"), Baseline);
+Diff("unknown-top-case-sensitive", Doc("null", ",\"Extra\":true"), Doc("null", ",\"extra\":true"));
+Match("property-order-escape-and-whitespace", """{"x":null,"campaigns":[null,{"a":"日","b":true}]}""", """{ "\u0063ampaigns":[{}, {"b":true,"a":"\u65e5"}],"x":null }""");
+Match("distinct-case-keys", Doc("null", ",\"x\":1,\"X\":2"), Doc("null", ",\"X\":2,\"x\":1"));
+Diff("string-ordinal-not-unicode-normalized", Doc("null,\"\\u00e9\""), Doc("null,\"e\\u0301\""));
+Diff("null-vs-missing", Doc("null", ",\"extra\":null"), Baseline);
+Diff("null-vs-empty-string", Doc("null,null"), Doc("null,\"\""));
+Diff("empty-array-vs-empty-object", Doc("null,[]"), Doc("null,{}"));
+Diff("boolean-vs-string", Doc("null,true"), Doc("null,\"true\""));
+Diff("number-precision", Doc("null,9007199254740992"), Doc("null,9007199254740993"));
+Diff("huge-int-tokens", Doc("null,1234567891234567891234567890"), Doc("null,1234567891234567891234567891"));
+Diff("negative-zero", Doc("null,-0"), Doc("null,0"));
+Diff("integer-vs-decimal-token", Doc("null,1"), Doc("null,1.0"));
+Diff("exponent-token", Doc("null,1e0"), Doc("null,1E+0"));
+Match("same-huge-exponent-no-parse", Doc("null,1e99999999999999999999999"), Doc("{},1e99999999999999999999999"));
+Bad("invalid-leading-zero", Doc("null,01"), InvalidJsonOrDepthLimit);
+Bad("truncated", "{\"campaigns\":[", InvalidJsonOrDepthLimit);
+Bad("trailing-comment", Baseline + "/* x */", InvalidJsonOrDepthLimit);
+Bad("trailing-comma", "{\"campaigns\":[null,]}", InvalidJsonOrDepthLimit);
+Bad("duplicate-campaigns-escaped", """{"campaigns":[null],"\u0063ampaigns":[null]}""", DuplicateObjectKey);
+Bad("duplicate-root-other-key", Doc("null", ",\"x\":null,\"x\":false"), DuplicateObjectKey);
+Bad("duplicate-in-first-slot", Doc("{\"deep\":[{\"x\":1,\"x\":2}]}"), DuplicateObjectKey);
+Bad("duplicate-in-later-slot-even-with-count-change", Doc("null,{\"x\":1,\"x\":2}"), DuplicateObjectKey);
+Bad("duplicate-in-shared-unknown", Doc("null", ",\"unknown\":[{\"x\":1,\"x\":2}]"), DuplicateObjectKey);
+Bad("isolated-escaped-surrogate-in-first-slot", Doc("\"\\uD800\""), InvalidJsonOrDepthLimit);
+Bad("isolated-escaped-surrogate-in-key", Doc("{\"\\uDC00\":null}"), InvalidJsonOrDepthLimit);
+Bad("isolated-utf16-code-unit", Doc("\"" + '\uD800' + "\""), InvalidJsonOrDepthLimit);
+Match("valid-escaped-surrogate-pair", Doc("null,\"\\uD83D\\uDE00\""), Doc("{},\"😀\""));
+Bad("no-campaigns", "{}", InvalidCampaigns);
+Bad("case-sensitive-campaigns", "{\"Campaigns\":[null]}", InvalidCampaigns);
+Bad("not-array-campaigns", "{\"campaigns\":null}", InvalidCampaigns);
+Bad("zero-campaigns", Doc(""), InvalidCampaigns);
+Bad("null-root", "null", RootNotObject);
+Bad("array-root", "[]", RootNotObject);
+Bad("null-input", null, MissingInput);
+Bad("empty-input", "", InvalidJsonOrDepthLimit);
+Bad("whitespace-input", " \t", InvalidJsonOrDepthLimit);
+string Deep(int inside) => Doc(new string('[', inside) + "null" + new string(']', inside));
+Match("depth-at-limit", Deep(62), Baseline);
+Bad("depth-over-limit-inside-first", Deep(63), InvalidJsonOrDepthLimit);
+string Wide(int count) => Doc("[" + string.Join(',', Enumerable.Repeat("0", count)) + "]");
+Match("nodes-at-limit-inside-first", Wide(249_997), Baseline);
+Bad("nodes-over-limit-inside-first", Wide(249_998), NodeLimitExceeded);
+Bad("chars-over-limit-inside-first", Doc("\"" + new string('x', CharLimit) + "\""), CharacterLimitExceeded);
+Match("chars-at-limit-large-valid-preserved", Baseline.PadRight(CharLimit), Baseline);
+string large = Doc("null,\"" + new string('a', 2 * 1024 * 1024) + "\",[" + string.Join(',', Enumerable.Repeat("0", 100_000)) + "]");
+Match("large-valid-compared-and-same-input-idempotent", large, large);
+Match("repeat-same-input-idempotent", large, large);
+Check("same-invalid-input-never-equal", "{", "{", Unverifiable, InvalidJsonOrDepthLimit);
+Check("validate-before-side-even-with-difference", Doc("{\"x\":1,\"x\":2}"), Doc("null,{}"), Unverifiable, DuplicateObjectKey);
+const string Marker = "PRIVATE_PAYLOAD_SENTINEL";
+string privateDoc = Doc("null", ",\"" + Marker + "\":\"" + Marker + "\"");
+var safeOutputs = new[] { FirstSlotGlobalDocumentComparer.Compare(privateDoc, privateDoc), FirstSlotGlobalDocumentComparer.Compare(privateDoc, Baseline), FirstSlotGlobalDocumentComparer.Compare(privateDoc + Marker, Baseline) };
+if (safeOutputs.Select(x => x.Status).Distinct().Count() != 3 || safeOutputs.Any(x => x.ToString().Contains(Marker, StringComparison.Ordinal)) ||
+    typeof(FirstSlotGlobalDocumentResult).GetProperties().Any(p => !p.PropertyType.IsEnum))
+    throw new Exception("FAIL payload-free-output");
+passed++;
+Console.WriteLine("PASS payload-free-output");
+Console.WriteLine($"PASS total={passed}");

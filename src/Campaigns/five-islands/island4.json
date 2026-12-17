@@ -1,0 +1,13 @@
+{
+  "sites": [
+    {"item":"core.camp", "count":3},
+    {"item":"core.chest", "diamonds":4},
+    {"item":"extras.zangetsu"},
+    {"item":"extras.sleipnir", "marker":8},
+    {"item":"extras.hel"},
+    {"item":"core.knight-hermit", "marker":2},
+    {"item":"core.knight", "marker":1},
+    {"id":"technology", "choices":["core.stone", "core.iron"]},
+    {"item":"core.portal", "pairs":3}
+  ]
+}

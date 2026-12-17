@@ -1,0 +1,5 @@
+{
+  "start": 2,
+  "requires": [[2], []],
+  "visits": [{"percent":100}, {"percent":125, "mixed":true}]
+}

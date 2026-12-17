@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="src/Campaigns/Content.props" />
   <PropertyGroup>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <TargetFramework>net6.0</TargetFramework>
     <AssemblyName>KingdomThreeIslands</AssemblyName>
     <RootNamespace>KingdomThreeIslands</RootNamespace>
@@ -9,7 +11,62 @@
     <BepInExCoreAssemblies>$([System.IO.Directory]::GetFiles('$(BepInExCoreDir)', '*.dll'))</BepInExCoreAssemblies>
     <InteropAssemblies>$([System.IO.Directory]::GetFiles('$(InteropDir)', '*.dll'))</InteropAssemblies>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(NativeSlotDrill)' == 'true'">
+    <DefineConstants>$(DefineConstants);NATIVE_SLOT_DRILL</DefineConstants>
+    <OutputPath>bin/NativeSlotDrill/$(Configuration)/</OutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(IslandSceneDrill)' == 'true'">
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);ISLAND_SCENE_DRILL</DefineConstants>
+    <DefineConstants Condition="'$(AutoSceneDrill)' == 'true'">$(DefineConstants);AUTO_SCENE_DRILL</DefineConstants>
+    <DefineConstants Condition="'$(MapDrillOnly)' == 'true'">$(DefineConstants);AUTO_SCENE_DRILL;MAP_DRILL_ONLY</DefineConstants>
+    <DefineConstants Condition="'$(TemplateDrillOnly)' == 'true'">$(DefineConstants);AUTO_SCENE_DRILL;MAP_DRILL_ONLY;TEMPLATE_DRILL_ONLY</DefineConstants>
+    <DefineConstants Condition="'$(BlockRestoreDrillOnly)' == 'true'">$(DefineConstants);AUTO_SCENE_DRILL;MAP_DRILL_ONLY;TEMPLATE_DRILL_ONLY;BLOCK_RESTORE_DRILL_ONLY</DefineConstants>
+    <DefineConstants Condition="'$(DecayDrillOnly)' == 'true'">$(DefineConstants);AUTO_SCENE_DRILL;MAP_DRILL_ONLY;DECAY_DRILL_ONLY</DefineConstants>
+    <OutputPath>bin/IslandSceneDrill/$(Configuration)/</OutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(LevelObservation)' == 'true'">
+    <DefineConstants>$(DefineConstants);LEVEL_OBSERVATION</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(LevelObservation)' == 'true'">
+    <Compile Include="src/Patches/LevelObservation.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(LevelObservation)' == 'true' Or '$(NativeSlotDrill)' == 'true'">
+    <Compile Include="src/Adapters/IslandFileTable.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IslandSceneDrill)' == 'true' Or '$(NativeSlotDrill)' == 'true'">
+    <Compile Include="src/Adapters/LevelTerrainReader.cs;src/Adapters/LevelBlockReader.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IslandSceneDrill)' == 'true'">
+    <Compile Include="src/Adapters/PrimaryBlockReader.cs;src/Adapters/IslandBlockStage.cs" />
+    <Compile Include="tests/island-scene-drill/*.cs" />
+    <Compile Include="src/Models/FiveIslandBackfill.cs;tests/native-slot-drill/NativeBackfill.cs" Condition="'$(NativeSlotDrill)' != 'true'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(NativeSlotDrill)' == 'true'">
+    <Compile Include="tests/native-slot-drill/*.cs" />
+    <Compile Include="src/Models/FiveIslandBackfill.cs" />
+    <Compile Include="src/Models/FirstSlotNativeSaveResultClassifier.cs" />
+    <Compile Include="src/Models/FirstSlotFileBackup.cs;src/Models/FirstSlotBackupCoverage.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(NativeSlotDrill)' == 'true' Or ('$(IslandSceneDrill)' == 'true' And '$(BlockRestoreDrillOnly)' == 'true')">
+    <Compile Include="src/Models/FirstSlotSpliceVerifier.cs;src/Adapters/CampaignProgressAdapter.cs" />
+    <Compile Include="src/Models/FiveIslandNativeProgress.cs;src/Models/FiveIslandProgressDocument.cs;src/Models/FiveIslandResumeIdentity.cs" />
+    <Compile Include="src/Models/FirstSlotWritePolicy.cs;src/Models/FirstSlotOperationPlan.cs;src/Models/FirstSlotSaveAdapter.cs;src/Models/FirstSlotTransactionCoordinator.cs;src/Models/FirstSlotSession.cs" />
+  </ItemGroup>
   <ItemGroup>
+    <!-- Explicit diagnostic build: no legacy Harmony patches or test sources. -->
+    <Compile Include="src/Presenters/FiveIslandEntryFlow.cs;src/Presenters/FiveIslandPreviewLifetime.cs" />
+    <Compile Include="src/Presenters/FiveIslandCarousel.cs" />
+    <Compile Include="src/Models/FiveIslandVoyage.cs;src/Models/FiveIslandLayout.cs;src/Presenters/FiveIslandRoutePreview.cs" />
+    <Compile Include="src/Models/FiveIslandControls.cs;src/Presenters/FiveIslandInputPreview.cs" />
+    <Compile Include="src/Models/FiveIslandWaveBudget.cs" />
+    <EmbeddedResource Include="src/Presenters/FiveIslands.png" LogicalName="FiveIslands.png" />
+    <Compile Include="src/Patches/SaveInterop.cs" />
+    <Compile Include="src/Core/SaveObservation.cs" />
+    <Compile Include="src/Core/SlotPairing.cs" />
+    <Compile Include="src/Plugin.cs;src/PluginInfo.cs" />
+    <Compile Include="src/Core/MenuProbeSnapshot.cs;src/Core/Phase0ProbeDriver.cs;src/Core/ProbeSampling.cs;src/Core/SlotTrace.cs" />
+    <Compile Include="src/Patches/CampaignProbePatches.cs;src/Presenters/FiveIslandFirstSlotEntry.cs" />
     <Reference Include="$(BepInExCoreAssemblies)" Private="false" />
     <Reference Include="$(InteropAssemblies)" Private="false" />
   </ItemGroup>

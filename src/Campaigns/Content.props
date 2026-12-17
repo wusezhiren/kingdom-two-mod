@@ -1,0 +1,6 @@
+<Project>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)*.cs" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)five-islands/*.json" LogicalName="five-islands.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "kingdomthreeislands.independent-five-island",
+  "packs": ["core", "extras"],
+  "rules": "rules",
+  "islands": ["island1", "island2", "island3", "island4", "island5"]
+}

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../src/Campaigns/Content.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);FIRST_SLOT_OFFLINE_TEST</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Models/FiveIslandResumeIdentity.cs" />
+    <Compile Include="../../src/Models/FiveIslandVoyage.cs" />
+    <Compile Include="../../src/Models/FiveIslandLayout.cs" />
+    <Compile Include="../../src/Models/FirstSlotOperationPlan.cs" />
+    <Compile Include="../../src/Models/FirstSlotSaveAdapter.cs" />
+    <Compile Include="../../src/Models/FirstSlotSession.cs" />
+    <Compile Include="../../src/Models/FirstSlotTransactionCoordinator.cs" />
+    <Compile Include="../../src/Models/FirstSlotWritePolicy.cs" />
+  </ItemGroup>
+</Project>

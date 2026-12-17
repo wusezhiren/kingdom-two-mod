@@ -1,0 +1,8 @@
+{
+  "sites": [
+    {"item":"core.camp", "count":2},
+    {"item":"aurora.prism"},
+    {"item":"aurora.beacon", "id":"pier"},
+    {"item":"aurora.beacon", "id":"hill"}
+  ]
+}

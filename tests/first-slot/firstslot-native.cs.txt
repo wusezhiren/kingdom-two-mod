@@ -1,0 +1,46 @@
+using System;
+using KingdomThreeIslands.Models;
+
+const uint Pending = 0x01, Save = 0x08, Success = 0x40, Failure = 0x80,
+    Busy = 0x100, Cancelled = 0x2000;
+Check("Precise48", 0x48, true);
+Check("Precise288", 0x288);
+Check("Zero", 0);
+Check("SaveOnly", Save);
+Check("SuccessOnly", Success);
+Check("Pending", Pending);
+Check("PendingSaveSuccess", Save | Success | Pending);
+Check("Cancelled", Cancelled);
+Check("CancelledSaveSuccess", Save | Success | Cancelled);
+Check("BusySaveSuccess", Save | Success | Busy);
+Check("SuccessFailureConflict", Save | Success | Failure);
+Check("InvalidVersionSaveSuccess", Save | Success | 0x4000);
+Check("UIntMaxFromNegativeOne", unchecked((uint)-1));
+Check("UnknownBit16", Save | Success | 0x10000);
+Check("UnknownBit24", Save | Success | 0x01000000);
+Check("UnknownSignBitFromNegativeInt", unchecked((uint)int.MinValue) | Save | Success);
+Console.WriteLine("Named cases: 16/16 (including 3 additional high-bit samples).");
+
+int successful = 0;
+for (uint raw = 0; raw <= ushort.MaxValue; raw++)
+    if (Check("Exhaustive16Bit", raw, raw == 72))
+        successful++;
+if (successful != 1) throw new Exception($"Expected one successful result, got {successful}.");
+Console.WriteLine("Exhaustive 16-bit: 65536/65536; 1 success (0x48); total evaluations: 65552.");
+foreach (var source in new[] { FirstSlotSaveResultSource.Unknown, FirstSlotSaveResultSource.GameCallback,
+    FirstSlotSaveResultSource.GlobalCallbackWrapper, (FirstSlotSaveResultSource)int.MaxValue })
+{
+    if (FirstSlotNativeSaveResultClassifier.Classify(source, Save | Success).LocalApiSequenceReturnedSuccessfully)
+        throw new Exception($"Unverified backend success from {source}");
+}
+Console.WriteLine("Callback, wrapper and unknown sources rejected even with 0x48.");
+
+static bool Check(string name, uint raw, bool expected = false)
+{
+    var result = FirstSlotNativeSaveResultClassifier.Classify(FirstSlotSaveResultSource.DotNetAgentTask, raw);
+    var expectedReason = expected ? FirstSlotNativeSaveResultReason.ExactSaveSuccess
+        : FirstSlotNativeSaveResultReason.NoSuccessProof;
+    if (result.LocalApiSequenceReturnedSuccessfully != expected || result.Reason != expectedReason)
+        throw new Exception($"{name}: 0x{raw:X8} -> {result}; expected {expectedReason}.");
+    return result.LocalApiSequenceReturnedSuccessfully;
+}

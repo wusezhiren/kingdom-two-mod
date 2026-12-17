@@ -1,0 +1,605 @@
+using Target = KingdomThreeIslands.Core.ProbeSampling.Target;
+using Bounds = KingdomThreeIslands.Core.ProbeSampling.Bounds;
+using SavePoint = KingdomThreeIslands.Core.SaveObservation.Point;
+using KingdomThreeIslands.Core;
+
+if (args is ["--copy-windows", var copyPath])
+{
+    Environment.ExitCode = SlotWindows.ReportCopy(copyPath);
+    return;
+}
+if (args is ["--slot-windows", var path])
+{
+    Environment.ExitCode = SlotWindows.Report(path);
+    return;
+}
+
+TestNetworkContext();
+TestTargetRows();
+TestApplyDifficulty();
+TestTarget();
+static void TestNetworkContext()
+{
+    var method = typeof(KingdomThreeIslands.Patches.CampaignProbePatches).GetMethod("ReadSaveContext",
+        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+    var root = GlobalSaveData._loaded = new GlobalSaveData();
+    void Expect((int?, int?) expected)
+    {
+        var actual = (SaveObservation.Context)method.Invoke(null, new object?[] { root, true, null })!;
+        if ((actual.Challenge, actual.Land) != expected || actual.Candidate.HasValue != (expected == (0, 0)))
+            throw new Exception("Unstable local campaign observation");
+    }
+    try
+    {
+        Expect((0, 0));
+        var readTarget = typeof(KingdomThreeIslands.Patches.CampaignProbePatches).GetMethod("ReadTarget",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+            null, new[] { typeof(CampaignSaveData) }, null)!;
+        object? ReadCandidate() => readTarget.Invoke(null, new object?[] { null });
+        if (ReadCandidate() is null) throw new Exception("Missing local target control");
+        int entryReads = 0;
+        NetworkBigBoss.Read = () => ++entryReads == 1 ? new NetworkBigBoss() : null;
+        int rootReads = GlobalSaveData.RootReads;
+        if (ReadCandidate() is not null || entryReads != 1 || GlobalSaveData.RootReads != rootReads)
+            throw new Exception("Target network entry guard");
+        NetworkBigBoss.Read = () => null;
+        root._currentCampaign = -1;
+        Expect(default);
+        root._currentCampaign = 0;
+        NetworkBigBoss.Read = () => new NetworkBigBoss();
+        Expect(default);
+        var manager = new NetworkBigBoss { Pointer = 42 };
+        NetworkBigBoss.Read = () => manager;
+        Expect((0, 0));
+        manager._clientCampaignStub = root.campaigns.Values[0];
+        Expect(default);
+        manager._clientCampaignStub = null;
+        manager._clientGlobalStub = root;
+        Expect(default);
+        manager._clientGlobalStub = null;
+        root.campaigns.BeforeRead = _ => manager._clientGlobalStub = root;
+        Expect(default);
+        manager._clientGlobalStub = null;
+        root.campaigns.BeforeRead = null;
+        int changed = 0;
+        NetworkBigBoss.Read = () => ++changed == 1 ? manager : null;
+        Expect(default);
+        int reads = 0;
+        NetworkBigBoss.Read = () => ++reads == 3 ? new NetworkBigBoss() : null;
+        Expect(default);
+        root._currentChallenge = 1;
+        NetworkBigBoss.Read = () => null;
+        Expect((1, null));
+        NetworkBigBoss.Read = () => manager;
+        Expect((1, null));
+        manager._clientGlobalStub = root;
+        Expect(default);
+        manager._clientGlobalStub = null;
+        changed = 0;
+        NetworkBigBoss.Read = () => ++changed == 1 ? manager : new NetworkBigBoss { Pointer = 43 };
+        Expect(default);
+        NetworkBigBoss.Read = () => new NetworkBigBoss();
+        Expect(default);
+    }
+    finally { NetworkBigBoss.Read = () => null; GlobalSaveData._loaded = null!; }
+    Console.WriteLine("Local candidate, fallback, network change and challenge guards passed");
+}
+static void TestTargetRows()
+{
+    var probe = typeof(KingdomThreeIslands.Patches.CampaignProbePatches);
+    const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+    var read = probe.GetMethod("ReadTarget", flags, null, new[] { typeof(CampaignSaveData) }, null)!
+        .CreateDelegate<Func<CampaignSaveData?, Target.Snapshot?>>();
+    var context = probe.GetMethod("ReadSaveContext", flags)!
+        .CreateDelegate<Func<GlobalSaveData, bool, CampaignSaveData?, SaveObservation.Context>>();
+    var root = GlobalSaveData._loaded = new GlobalSaveData();
+    var rows = root.campaigns;
+    var values = rows.Values;
+    var first = values[0]!;
+    void Reject(string reason)
+    {
+        if (read(first) != null || context(root, true, null) != default) throw new Exception(reason);
+    }
+    try
+    {
+        values[0] = null;
+        Reject("missing first");
+        values[0] = new() { Pointer = 0 };
+        Reject("zero first");
+        values[0] = first;
+        if (read(new() { Pointer = 0 }) != null) throw new Exception("zero receiver");
+        first.challengeId = 1;
+        Reject("challenge first");
+        first.challengeId = 0;
+        int firstReads = 0;
+        rows.BeforeRead = i => { if (i == 0) values[i] = ++firstReads % 2 == 1 ? first : new() { Pointer = 99 }; };
+        Reject("first changed during read");
+        rows.BeforeRead = null;
+        values[0] = first;
+        for (int slot = 1; slot < Target.Count; slot++)
+        {
+            values[slot] = first;
+            Reject("shared first");
+            values[slot] = new() { Pointer = first.Pointer };
+            Reject("wrapped first");
+            values[slot] = new() { Pointer = 0 };
+            Reject("zero later");
+            values[slot] = null;
+            rows.BeforeRead = i => { if (i == slot) throw new InvalidOperationException(); };
+            Reject("unknown later");
+            int retries = 0;
+            rows.BeforeRead = i => { if (i == slot && ++retries % 2 == 0) throw new InvalidOperationException(); };
+            Reject("unknown later on recheck");
+            foreach (var replacement in new CampaignSaveData?[] { null, new() { Pointer = 100 }, new() { Pointer = 0 } })
+            {
+                int reads = 0;
+                rows.BeforeRead = i => { if (i == slot) values[i] = ++reads % 2 == 1 ? new() { Pointer = 20 + i } : replacement; };
+                Reject("later changed during read");
+            }
+            int passes = 0;
+            rows.BeforeRead = i => { if (i == slot) values[i] = ++passes % 2 == 1 ? null : new() { Pointer = 0 }; };
+            Reject("empty became zero wrapper");
+            rows.BeforeRead = null;
+            values[slot] = new() { Pointer = 20 + slot };
+        }
+        rows.BeforeRead = i => { if (i == 9) rows._version++; };
+        Reject("version changed");
+        rows.BeforeRead = i => values[i] = new() { Pointer = values[i]!.Pointer };
+        if (read(first) is null || context(root, true, null) is not { Challenge: 0, Land: 0, Candidate: not null }) throw new Exception("fresh wrappers");
+        for (int slot = 1; slot < Target.Count; slot++)
+        {
+            var target = new Target();
+            target.Switch(0);
+            void Observe(string relation, string continuity, Action? between = null)
+            {
+                int reads = 0;
+                string? line = null;
+                target.Observe(Target.Point.Apply, () => {
+                    if (++reads == 2) between?.Invoke();
+                    return read(first);
+                }, text => { line = text; return true; });
+                if (reads != 2 || line != $"Campaign observation point=Apply callbackVsFirst={relation} candidateVsPrevious={continuity} applyDifficulty=unknown current=unknown request=unknown vanillaWritesBlocked=false writeAllowed=false")
+                    throw new Exception("later slot continuity");
+            }
+            Observe("same", "baseline");
+            Observe("same", "same");
+            Observe("unknown", "unknown", () => values[slot] = new() { Pointer = 100 + slot });
+            Observe("same", "baseline");
+            values[slot] = new() { Pointer = 20 + slot };
+            Observe("same", "structureChanged");
+        }
+    }
+    finally { GlobalSaveData._loaded = null!; }
+    Console.WriteLine("Production target rows 1-9, aliases, stability and continuity passed");
+}
+static void TestApplyDifficulty()
+{
+    var read = typeof(KingdomThreeIslands.Patches.CampaignProbePatches).GetMethod("ReadTarget",
+        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic,
+        null, new[] { typeof(CampaignSaveData), typeof(Target.Point) }, null)!
+        .CreateDelegate<Func<CampaignSaveData?, Target.Point, Target.Snapshot?>>();
+    var root = GlobalSaveData._loaded = new GlobalSaveData();
+    var rows = root.campaigns;
+    var first = rows.Values[0]!;
+    var receiver = new CampaignSaveData { Pointer = first.Pointer };
+    void Expect(string relation, bool stable = false, Action? between = null)
+    {
+        var target = new Target();
+        target.Switch(0);
+        int passes = 0;
+        string? line = null;
+        target.Observe(Target.Point.Apply, () => {
+            if (++passes == 2) between?.Invoke();
+            return read(receiver, Target.Point.Apply);
+        }, text => { line = text; return true; });
+        var continuity = relation == "unknown" ? "unknown" : "baseline";
+        var status = stable ? "stable" : "unknown";
+        if (line != $"Campaign observation point=Apply callbackVsFirst={relation} candidateVsPrevious={continuity} applyDifficulty={status} current=unknown request=unknown vanillaWritesBlocked=false writeAllowed=false")
+            throw new Exception("Apply difficulty status or redaction");
+    }
+    try
+    {
+        for (int level = 0; level <= 4; level++)
+        {
+            first.difficultyLevel = receiver.difficultyLevel = level;
+            Expect("same", true);
+            receiver.difficultyLevel = (level + 1) % 5;
+            Expect("same");
+        }
+        foreach (int invalid in new[] { -1, 5, int.MinValue, int.MaxValue })
+        {
+            first.difficultyLevel = receiver.difficultyLevel = invalid;
+            Expect("same");
+        }
+        first.difficultyLevel = 2;
+        receiver = new() { Pointer = 123456, difficultyLevel = 2 };
+        Expect("different");
+        receiver = new() { Pointer = 0, difficultyLevel = 2 };
+        Expect("unknown");
+        receiver = new() { Pointer = first.Pointer, difficultyLevel = 2 };
+        Expect("unknown", between: () => first.difficultyLevel = receiver.difficultyLevel = 3);
+        int reads = 0;
+        rows.BeforeRead = i => { if (i == 9 && ++reads == 2) receiver.difficultyLevel++; };
+        Expect("unknown");
+        receiver.difficultyLevel = first.difficultyLevel;
+        rows.BeforeRead = i => { if (i == 9) throw new Exception("private contents"); };
+        Expect("unknown");
+        rows.BeforeRead = null;
+        for (int i = 1; i < Target.Count; i++)
+        {
+            rows.Values[i] = receiver;
+            Expect("unknown");
+            rows.Values[i] = null;
+        }
+        NetworkBigBoss.Read = () => new NetworkBigBoss();
+        Expect("unknown");
+        NetworkBigBoss.Read = () => null;
+        receiver.challengeId = 1;
+        Expect("unknown");
+        receiver.challengeId = 0;
+        foreach (var point in new[] { Target.Point.Create, Target.Point.Difficulty, Target.Point.Tick })
+            if (read(point == Target.Point.Create ? receiver : null, point) is not { ApplyDifficulty: null })
+                throw new Exception("Unexpected unrelated difficulty sample");
+    }
+    finally { NetworkBigBoss.Read = () => null; GlobalSaveData._loaded = null!; }
+    Console.WriteLine("Apply production reads, five levels, guards, changes and redaction passed");
+}
+static void TestTarget()
+{
+    var target = new Target();
+    var sample = new Target.Snapshot(1, 2, 3, 4, 5, 5, 0, 0, Target.Count, Target.Count, 0, 0, default);
+    void Expect(string relation, string continuity, Func<Target.Snapshot?>? read = null, int challenge = 0, Target.Point point = Target.Point.Apply)
+    {
+        string? line = null;
+        target.Observe(point, read ?? (() => sample), text => { line = text; return true; }, challenge: challenge);
+        var apply = point == Target.Point.Apply ? "applyDifficulty=unknown " : "";
+        if (line != $"Campaign observation point={point} callbackVsFirst={relation} candidateVsPrevious={continuity} {apply}current=unknown request=unknown vanillaWritesBlocked=false writeAllowed=false")
+            throw new Exception($"Target: {line}");
+    }
+    void Inactive()
+    {
+        var read = false;
+        target.Observe(Target.Point.Tick, () => { read = true; return null; }, _ => throw new Exception("inactive emit"));
+        if (read) throw new Exception("inactive read");
+    }
+    Inactive();
+    target.Switch(0);
+    Expect("same", "baseline");
+    Expect("same", "same");
+    target.Switch(1);
+    Inactive();
+    target.Switch(0);
+    Expect("same", "baseline");
+    sample = sample with { First = 6, Receiver = 6 };
+    Expect("same", "firstChanged");
+    sample = sample with { Root = 7 };
+    Expect("same", "rootChanged");
+    sample = sample with { List = 8 };
+    Expect("same", "listChanged");
+    sample = sample with { Version = 9 };
+    Expect("same", "structureChanged");
+    sample = sample with { NetworkManager = 42 };
+    Expect("same", "networkChanged");
+    Expect("same", "same");
+    Expect("different", "same", () => sample with { Receiver = 10 });
+    Expect("same", "baseline");
+    int reads = 0;
+    bool nested = false;
+    foreach (var invalid in new Func<Target.Snapshot?>[] {
+        () => null, () => throw new InvalidOperationException(), () => sample with { Receiver = 0 },
+        () => sample with { Capacity = 0 }, () => sample with { Challenge = 1 },
+        () => sample with { Version = ++reads },
+        () => sample with { NetworkManager = ++reads },
+        () => {
+            target.Observe(Target.Point.Tick, () => { nested = true; return null; }, _ => nested = true);
+            return sample;
+        } })
+    {
+        Expect("unknown", "unknown", invalid);
+        Expect("same", "baseline", point: Target.Point.Create);
+        Expect("same", "same");
+    }
+    Expect("unknown", "unknown", () => { nested = true; return null; }, challenge: 1);
+    if (nested) throw new Exception("unexpected nested or challenge read");
+    Expect("same", "baseline");
+    Expect("unknown", "unknown", () => { target.Switch(2); return sample; });
+    Inactive();
+    var timed = new Target();
+    timed.Switch(0);
+    int attempts = 0;
+    Target.Snapshot? Missing() { attempts++; return null; }
+    void Tick(long ms) => timed.Observe(Target.Point.Tick, Missing, _ => true, tickMs: ms);
+    Tick(0);
+    Tick(999);
+    if (attempts != 1) throw new Exception("Tick rate");
+    Tick(1000);
+    if (attempts != 2) throw new Exception("Tick boundary");
+    for (int i = 2; i <= 40; i++) Tick(i * 1000L);
+    timed.Switch(1);
+    timed.Switch(0);
+    Tick(50000);
+    if (attempts != 30) throw new Exception("Tick budget reset or unknown not charged");
+    timed.Observe(Target.Point.Difficulty, Missing, _ => true);
+    if (attempts != 31) throw new Exception("Event blocked by tick cap");
+    Console.WriteLine("Target tick interval, 30 attempt limit and independent events passed");
+    Console.WriteLine("Target switch, reentry, identity and unknown paths passed");
+}
+
+TestSaveObservation();
+static void TestSaveObservation()
+{
+    var original = Enumerable.Range(0, 9).ToDictionary(i => i);
+    var targets = original;
+    int calls = 0;
+    bool Bind(Dictionary<int, int> copy)
+    {
+        calls++;
+        copy.Add(9, 9);
+        if (calls == 1) throw new MissingMethodException();
+        copy.Add(10, 10);
+        if (calls == 2) return true;
+        copy.Add(11, 11);
+        if (calls == 3) return true;
+        copy.Add(12, 12);
+        return calls != 4;
+    }
+    if (SaveObservation.Configure(false, ref targets, Bind) != null || calls != 0) throw new Exception("disabled resolution");
+    for (int i = 0; i < 4; i++)
+        if (SaveObservation.Configure(true, ref targets, Bind) != null || targets != original || original.Count != 9)
+            throw new Exception("partial targets");
+    if (SaveObservation.Configure(true, ref targets, Bind) is null || targets.Count != 13 || original.Count != 9)
+        throw new Exception("complete targets");
+    var probe = new SaveObservation();
+    void Expect(SavePoint point, int seq, string fields, int? challenge = null, int? land = null, int? flags = null)
+    {
+        var line = probe.Record(point, challenge, land, flags);
+        if (line != $"saveObservation seq={seq} point={point} {fields} request=unknown firstSave=unknown")
+            throw new Exception(line);
+    }
+    Expect(SavePoint.Created, 1, "challenge=0 landZero=unknown result=unknown", 0);
+    Expect(SavePoint.Serialized, 2, "challenge=0 landZero=yes result=unknown", 0, 0);
+    Expect(SavePoint.SaveReturned, 3, "challenge=0 landZero=yes result=unknown candidatePath=unknown", 0, 0, 0x48);
+    Expect(SavePoint.GameCallback, 4, "challenge=unknown landZero=unknown result=saveSuccessFlag", flags: 0x48);
+    Expect(SavePoint.Serialized, 5, "challenge=nonzero landZero=no result=unknown", 12345, 4321);
+    Expect(SavePoint.SaveReturned, 6, "challenge=unknown landZero=unknown result=unknown candidatePath=unknown", land: -1);
+    int seq = 6;
+    foreach (int? flags in new int?[] { null, 0, 1, 8, 0x40, 0x50, 0x80, 0xc8, 0x49, 0x2008, 0x2048 })
+        Expect(SavePoint.GameCallback, ++seq, "challenge=unknown landZero=unknown result=unknown", flags: flags);
+    Expect(SavePoint.GameCallback, ++seq, "challenge=unknown landZero=unknown result=saveFailureFlag", flags: 0x88);
+    foreach (var flags in new[] { 0x248, 0x288, 0x10048, -1 })
+        Expect(SavePoint.GameCallback, ++seq, "challenge=unknown landZero=unknown result=unknown", flags: flags);
+    int successes = 0, reads = 0;
+    foreach (var callback in new[] { SavePoint.GameCallback, SavePoint.GlobalCallbackWrapper })
+    for (int bits = 0; bits <= ushort.MaxValue; bits++)
+    {
+        var expected = bits == 0x48 ? "saveSuccessFlag" : bits == 0x88 ? "saveFailureFlag" : "unknown";
+        var line = new SaveObservation().Record(callback, flags: bits, read: () => { reads++; return default; });
+        if (line is null || !line.EndsWith($"result={expected} request=unknown firstSave=unknown"))
+            throw new Exception($"unexpected result: {bits}");
+        if (line.Contains("result=saveSuccessFlag")) successes++;
+    }
+    var limited = new SaveObservation();
+    int emitted = 0;
+    Parallel.For(0, 4096, i => {
+        if (limited.Record((SavePoint)(i % 5)) != null) Interlocked.Increment(ref emitted);
+    });
+    if (reads != 0 || successes != 2 || emitted != 128 || limited.Record(SavePoint.Created) != null)
+        throw new Exception("success uniqueness or shared cap");
+    Console.WriteLine("Save observation 9/13, 2 x 65536 flags, zero callback reads and shared 128 cap passed");
+}
+
+Cleanup.Test();
+EntryTests.Run();
+var trace = new SlotTrace();
+var lines = new List<string>();
+void Check(bool ok) { if (!ok) throw new Exception($"Failed at sample {lines.Count}"); }
+void Sample(SlotEvent kind, int? arg, (int, int)? result, string expected, int? challenge = null)
+{
+    var reads = 0;
+    var before = lines.Count;
+    trace.Record(kind, arg, challenge, () => { reads++; return result; }, lines.Add);
+    Check(lines.Count == before + 1 && lines[^1].Contains(expected));
+    Check(reads == (kind is SlotEvent.Load or SlotEvent.Restart or SlotEvent.Start ? 1 : 0));
+    if (reads == 0) Check(!lines[^1].Contains("menuArg="));
+}
+Sample(SlotEvent.Start, 0, (2, 0), "snapshotComparison=equal");
+Sample(SlotEvent.Create, 0, null, "nativeArg=0 challengeZero=yes", 0);
+Sample(SlotEvent.Switch, 0, null, "nativeArg=0");
+Sample(SlotEvent.Load, 1, (2, 1), "snapshotComparison=equal");
+Sample(SlotEvent.Restart, 2, (1, 2), "snapshotComparison=equal");
+Sample(SlotEvent.Back, null, (2, 2), "cancelRequested=true");
+Sample(SlotEvent.Switch, 2, null, "nativeArg=2");
+Sample(SlotEvent.Create, 1, null, "challengeZero=no", 9);
+Sample(SlotEvent.Load, 0, (2, 1), "snapshotComparison=conflict");
+Sample(SlotEvent.Start, 0, (1, 0), "snapshotComparison=conflict");
+Sample(SlotEvent.Start, 0, (0, 0), "snapshotComparison=unknown");
+Sample(SlotEvent.Load, -1, (2, -1), "snapshotComparison=unknown");
+Sample(SlotEvent.Load, 0, null, "resultIndex=unknown");
+trace.Record(SlotEvent.Load, 0, null, () => throw new Exception("secret"), lines.Add);
+Check(!lines[^1].Contains("secret") && lines[^1].Contains("resultState=unknown"));
+var count = lines.Count;
+trace.Record(SlotEvent.Back, null, null, null!, line => {
+    lines.Add(line);
+    trace.Record(SlotEvent.Switch, 0, null, null!, lines.Add);
+});
+Check(lines.Count == count + 1);
+for (int i = 0; i < SlotTrace.Limit; i++) trace.Record(SlotEvent.Back, null, null, null!, lines.Add);
+Check(lines.Count == SlotTrace.Limit);
+Check(lines.All(line => line.EndsWith("sameOperation=unknown uiSlot=unknown storageTarget=unknown writeAllowed=false")));
+{
+    var viewport = new Bounds(-10, 5, 90, 110);
+    void Fit(Bounds box, bool? expected, bool cut = false)
+    {
+        if (box.Fits(viewport, 100, 100, out var clipped) != expected || cut != clipped)
+            throw new Exception($"unexpected slot coverage: {box}");
+    }
+    Fit(new(0, 5, 90, 100), true);
+    Fit(new(-0.25f, 6, 20, 20), false, true);
+    Fit(new(2, 90, 20, 101), false, true);
+    Fit(new(2, 4, 20, 20), false, true);
+    Fit(new(89, 6, 91, 20), false, true);
+    Fit(new(-10, -1, 101, 120), false, true);
+    Fit(new(90, 5, 100, 10), false);
+    Fit(new(-5, 50, 0, 60), false);
+    Fit(new(1, 100, 2, 105), false);
+    Fit(new(1, 0, 2, 5), false);
+    Fit(new(1, 3, 1, 8), null);
+    Fit(new(1, float.NaN, 12, 18), null);
+    Fit(new(1, 5, float.PositiveInfinity, 18), null);
+    Check(viewport.Fits(default, 100, 100, out _) == null && viewport.Fits(viewport, 0, 100, out _) == null);
+    Console.WriteLine("Slot bounds: exact fit, screen and viewport clipping, edge contact and invalid geometry passed");
+}
+new SlotTrace().Record(SlotEvent.Switch, 0, null, null!, lines.Add);
+Check(lines[^1].Contains("sample=1/"));
+if (args.Length == 1)
+{
+    var plugin = System.Reflection.Assembly.LoadFile(Path.GetFullPath(args[0]));
+    var method = plugin.GetType("KingdomThreeIslands.Patches.CampaignProbePatches", true)!
+        .GetMethod("SlotNumber", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+    var number = method.CreateDelegate<Func<string?, string>>();
+    for (int i = 1; i <= 10; ++i) Check(number($"Save Slot {i}") == i.ToString());
+    foreach (var invalid in new string?[] { null, "", "Save Slot 0", "Save Slot 11", "Save Slot 01",
+        "Save\nSlot 1", "Save Slot 1\r", "Save Slot 1\0", "Save Slot 1 private", "1", "\"Save Slot 1\"" })
+        Check(number(invalid) == "unknown");
+    Console.WriteLine("Compiled slot label allowlist passed");
+    var describe = method.DeclaringType!.GetMethod("DescribePanels",
+        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+        .CreateDelegate<DescribePanels>();
+    SlotWindows.Test(describe);
+    IntPtr owner = 101;
+    var inspected = new List<int>();
+    var parentBudget = 6;
+    var parents = describe(5, ref parentBudget, owner, i =>
+    {
+        if (i == 3) throw new Exception("parent read");
+        IntPtr parent = i switch { 0 => IntPtr.Zero, 1 => 202, _ => owner };
+        return (parent, () => {
+            inspected.Add(i);
+            if (i == 2) throw new Exception("inspection");
+            return (true, false, "Save Slot 1", i, i);
+        });
+    });
+    Check(parents.Contains("visibilityPassedIndices=[4]; visibilityNotPassed=[]; nullPanelIndices=[]; unknownIndices=[0,1]; readFailedIndices=[2,3]"));
+    Check(inspected.SequenceEqual(new[] { 2, 4 }) && !parents.Contains("listIndex=1,"));
+    var noOwner = describe(1, ref parentBudget, IntPtr.Zero, i =>
+        (IntPtr.Zero, () => (true, false, "Save Slot 1", i, i)));
+    Check(noOwner.Contains("visibilityPassedIndices=[]") && noOwner.Contains("unknownIndices=[0]") && parentBudget == 0);
+    var budget = 32;
+    var start = 0;
+    string Window() => describe(10, ref budget, owner, i => (owner, () =>
+        (i >= start && i < start + 3, false, $"Save Slot {i + 1}", i + 10, i + 20)));
+    var first = Window();
+    Check(first.Contains("panelsTotal=10; panelsInspected=10/10; truncated=False"));
+    Check(first.Contains("visibilityPassedIndices=[0,1,2]; visibilityNotPassed=[3,4,5,6,7,8,9]"));
+    Check(!first.Contains("listIndex=3,") && !first.Contains("sameInstanceSetupArg=23,"));
+    start = 7;
+    var last = Window();
+    Check(last.Contains("visibilityPassedIndices=[7,8,9]; visibilityNotPassed=[0,1,2,3,4,5,6]"));
+    Check(last.Contains("[listIndex=9, panelSlotIndex=19, sameInstanceSetupArg=29, slotLabel=10]"));
+    Check(!last.Contains("listIndex=0,") && budget == 12);
+    int scrollBudget = 12;
+    string Scroll(int offset) => describe(4, ref scrollBudget, owner, i => (owner, () =>
+    {
+        int y = i * 20 - offset;
+        var fits = new Bounds(1, y, 99, y + 20).Fits(new Bounds(0, 0, 100, 40), 100, 100, out var cut);
+        return (fits, cut, $"Save Slot {i + 1}", i, 100 + i);
+    }));
+    var top = Scroll(0);
+    Check(top.Contains("visibilityPassedIndices=[0,1]; visibilityNotPassed=[2,3]") && top.Contains("clippedIndices=[]"));
+    var moving = Scroll(10);
+    Check(moving.Contains("visibilityPassedIndices=[1]; visibilityNotPassed=[3]") && moving.Contains("clippedIndices=[0,2]"));
+    foreach (int i in new[] { 0, 2, 3 })
+        Check(!moving.Contains($"listIndex={i},") && !moving.Contains($"sameInstanceSetupArg={100 + i},") && !moving.Contains($"slotLabel={i + 1}]"));
+    var bottom = Scroll(40);
+    Check(bottom.Contains("visibilityPassedIndices=[2,3]; visibilityNotPassed=[0,1]") && bottom.Contains("clippedIndices=[]") && scrollBudget == 0);
+    var mixed = describe(5, ref budget, owner, i => i == 0 ? null : (owner, () => i switch
+    {
+        1 => (null, false, null, null, null),
+        2 => throw new Exception("private"),
+        3 => (false, false, null, null, null),
+        _ => (true, false, "private", 4, null)
+    }));
+    Check(mixed.Contains("visibilityPassedIndices=[4]; visibilityNotPassed=[3]; nullPanelIndices=[0]; unknownIndices=[1]; readFailedIndices=[2]"));
+    Check(mixed.Contains("sameInstanceSetupArg=unknown, slotLabel=unknown") && !mixed.Contains("private"));
+    Check(mixed.EndsWith("occupancy=unknown; topPage=unknown; writeAllowed=false.") && budget == 7);
+    var reads = new List<int>();
+    string Scan(int? total) => describe(total, ref budget, owner, i => {
+        reads.Add(i);
+        return (owner, () => (true, false, "private", int.MinValue, int.MinValue));
+    });
+    Check(Scan(null).Contains("panelsTotal=unknown; panelsInspected=0; truncated=unknown"));
+    Check(Scan(0).Contains("panelsInspected=0/0; truncated=False") && reads.Count == 0 && budget == 7);
+    Check(Scan(10).Contains("panelsInspected=7/10; truncated=True; visibilityPassedIndices=[0,1,2,3,4,5,6]"));
+    Check(Scan(10).Contains("panelsInspected=0/10; truncated=True; visibilityPassedIndices=[]"));
+    Check(budget == 0 && reads.SequenceEqual(Enumerable.Range(0, 7)));
+    reads.Clear();
+    budget = 100;
+    var capped = Scan(int.MaxValue); // 仅检查单个 DescribePanels 结果，不是聚合日志。
+    Check(capped.Contains("panelsInspected=32/2147483647; truncated=True") && capped.Length < 4096);
+    Check(reads.SequenceEqual(Enumerable.Range(0, 32)) && budget == 68);
+    Console.WriteLine("Compiled panel checks passed: parent identity, partial visibility, scroll, null, unknown, failure, truncation, shared budget");
+    var difficulty = method.DeclaringType!
+        .GetMethod("DifficultyLabel", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+        .CreateDelegate<Func<string?, string>>();
+    foreach (var valid in new[] { "和平", "容易", "正常", "艰难", "诅咒", "Peaceful", "Easy", "Normal", "Hard", "VeryHard", "Cursed" })
+    {
+        Check(difficulty(valid) == valid);
+        Check(difficulty(valid + " private") == "unknown");
+        Check(difficulty(valid + "\r\nforged") == "unknown");
+    }
+    foreach (var invalid in new string?[] { null, "", " Hard", "Hard\n", "诅\n咒", "Easy\0", "<b>Normal</b>", "normal" })
+        Check(difficulty(invalid) == "unknown");
+    Console.WriteLine("Compiled difficulty label allowlist passed");
+}
+{
+    var changes = new ProbeSampling.Changes(SlotTrace.Limit);
+    int reads = 0, warnings = 0;
+    var output = new List<string>();
+    bool Emit(string s) { output.Add(s); return true; }
+    foreach (var s in new[] { "unknown", "present", "present" })
+        changes.Observe(() => { reads++; return s; }, Emit, () => warnings++);
+    Check(reads == 3 && output.SequenceEqual(new[] { "unknown", "present" }));
+    for (int i = 0; i < 3; i++) changes.Observe(() => throw new Exception("private"), Emit, () => warnings++);
+    changes.Observe(() => "present", Emit, () => warnings++);
+    Check(warnings == 1 && output.Count == 3);
+    for (int i = 0; i < 200; i++) changes.Observe(() => i.ToString(), Emit, () => warnings++);
+    Check(output.Count == SlotTrace.Limit);
+
+    var screen = new ProbeSampling.First(false);
+    for (int i = 0; i < 450; i++) Check(!screen.Observe(() => null, Emit));
+    reads = 0;
+    Check(!screen.Observe(() => { reads++; return "first"; }, _ => false));
+    Check(!screen.Observe(() => { reads++; return "later"; }, _ => throw new Exception()));
+    for (int i = 0; i < 2; i++) Check(!screen.Observe(() => { reads++; return "later"; }, Emit));
+    Check(reads == 1 && output.Count == SlotTrace.Limit + 1 && output[^1] == "first");
+    foreach (bool rules in new[] { false, true })
+    {
+        var first = new ProbeSampling.First(rules);
+        reads = warnings = 0;
+        for (int i = 0; i < 400; i++)
+            if (first.Observe(() => { reads++; if (rules) return null; throw new Exception(); }, Emit)) warnings++;
+        Check(warnings == 1 && reads == (rules ? 120 : 300));
+    }
+
+    var structure = new ProbeSampling.Structure();
+    reads = 0;
+    output.Clear();
+    string Read() { reads++; return ProbeSampling.Structure.Describe(new IntPtr[] { 0, 123456, 0, 123456, 0 }, true); }
+    structure.Tick(Read, Emit);
+    Check(reads == 0);
+    structure.MarkUsed();
+    structure.Tick(() => throw new Exception("private"), Emit);
+    for (int i = 0; i < 50; ++i) { structure.MarkUsed(); structure.Tick(Read, Emit); }
+    Check(reads == ProbeSampling.Structure.Limit - 1 && output.Count == 2);
+    Check(output[0].Contains("unknown") && !output[0].Contains("private"));
+    Check(output[1].Contains("length=5; nonNullRange=1..3; innerHole=True; duplicate=True") &&
+        output[1].Contains("writeAllowed=false") && !output[1].Contains("123456"));
+    Check(ProbeSampling.Structure.Describe(new IntPtr[] { 0, 1, 2, 0 }, true).EndsWith("innerHole=False; duplicate=False"));
+    Check(ProbeSampling.Structure.Describe(Array.Empty<IntPtr>(), true).Contains("nonNullRange=none"));
+    Check(ProbeSampling.Structure.Describe(new IntPtr[] { 1 }, false) == "stable=false; structure=unknown");
+    Console.WriteLine("Setup, difficulty budgets and memory structure checks passed");
+}
+Console.WriteLine("Slot trace offline checks passed");
+
+delegate string DescribePanels(int? total, ref int remaining, IntPtr owner,
+    Func<int, (IntPtr parent, Func<(bool? visible, bool clipped, string? text, int? slotIndex, int? setup)> inspect)?> read);

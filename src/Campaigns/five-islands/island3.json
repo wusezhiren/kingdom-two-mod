@@ -1,0 +1,14 @@
+{
+  "sites": [
+    {"item":"core.camp", "count":3},
+    {"item":"core.chest", "diamonds":4},
+    {"item":"extras.alfred"},
+    {"item":"extras.day-night", "marker":8},
+    {"item":"extras.heimdall"},
+    {"item":"core.baker", "marker":2},
+    {"item":"extras.fire", "marker":4},
+    {"item":"core.farmer", "marker":1},
+    {"id":"technology", "choices":["core.stone", "core.iron"]},
+    {"item":"core.portal", "pairs":2}
+  ]
+}

@@ -1,0 +1,371 @@
+using System.Reflection;
+using HarmonyLib;
+using KingdomThreeIslands;
+using KingdomThreeIslands.Patches;
+using KingdomThreeIslands.Presenters;
+
+internal static class Registration
+{
+    private const string Owner = PluginInfo.PLUGIN_GUID + ".phase0.campaign-probe";
+    private static readonly string[] Expected = {
+        "ApplyToScene", "ChangeSelectedDifficulty", "Setup", "LoadCampaign", "StartNewCampaign",
+        "RestartCampaign", "OnBackButtonClick", "set_currentCampaign", "CreateNewCampaign",
+        "SerializeObjects", "SaveAsync", "__Run_b__124_8", "_SaveAsync_b__0"
+    };
+
+    internal static void Run()
+    {
+        foreach (bool retry in new[] { false, true })
+        {
+            Case(null, 0, false, retry);
+            Case(true, 0, false, retry);
+            foreach (int at in new[] { 10, 11, 12, 13 })
+            foreach (bool after in new[] { false, true }) Case(true, at, after, retry);
+        }
+        Console.WriteLine("Real Load/Install/VerifyOwner/Unload: 9/13 controls, faults 10..13 before/after, rollback and retry passed");
+        SavePath();
+        ReadGuards();
+        MenuSampling();
+        foreach (bool observe in new[] { false, true }) MenuTransitions(observe);
+        Console.WriteLine("Registered menu actions: same-slot and back reset difficulty and all preview stages with save observation off/on");
+    }
+
+    private static void ReadGuards()
+    {
+        var plugin = new Plugin { SaveSetting = true };
+        string? observed = null;
+        plugin.OnMessage = line => { if (line.StartsWith("Campaign observation point=Apply ")) observed = line; };
+        plugin.Load();
+        try
+        {
+            var root = GlobalSaveData._loaded = new GlobalSaveData();
+            var first = root.campaigns.Values[0]!;
+            var apply = Harmony.Records.Single(r => r.owner == Owner && r.Target.Name == "ApplyToScene").PatchMethod;
+            var change = Harmony.Records.Single(r => r.owner == Owner && r.Target.Name == "set_currentCampaign").PatchMethod;
+            change.Invoke(null, new object[] { 0 });
+            void Expect(string reason)
+            {
+                observed = null;
+                apply.Invoke(null, new object[] { first });
+                if (observed != "Campaign observation point=Apply callbackVsFirst=unknown candidateVsPrevious=unknown " +
+                    $"applyDifficulty=unknown readBlock={reason} current=unknown request=unknown vanillaWritesBlocked=false writeAllowed=false")
+                    throw new Exception("Read guard: " + reason);
+            }
+            NetworkBigBoss.Read = () => new NetworkBigBoss { Pointer = 12, _clientCampaignStub = first };
+            int reads = GlobalSaveData.RootReads;
+            Expect("NetworkContext");
+            if (GlobalSaveData.RootReads != reads) throw new Exception("Network guard read local state");
+            NetworkBigBoss.Read = () => null;
+            GlobalSaveData._loaded = null!;
+            Expect("Root");
+            GlobalSaveData._loaded = root;
+            root._currentCampaign = 7;
+            Expect("Selection");
+            root._currentCampaign = 0;
+            root.campaigns.Values[9] = first;
+            Expect("Identity");
+            root.campaigns.Values[9] = null;
+            first.challengeId = 1;
+            Expect("Campaign");
+            first.challengeId = 0;
+            root.campaigns.BeforeRead = _ => root.campaigns._version++;
+            Expect("Recheck");
+            root.campaigns.BeforeRead = _ => throw new Exception("private contents");
+            Expect("ReadFailed");
+            root.campaigns.BeforeRead = null;
+            apply.Invoke(null, new object[] { first });
+            if (observed == null || observed.Contains("readBlock=") || !observed.Contains("candidateVsPrevious=baseline "))
+                throw new Exception("Stale block after recovery");
+        }
+        finally { NetworkBigBoss.Read = () => null; GlobalSaveData._loaded = null!; plugin.Unload(); }
+        Console.WriteLine("Registered target guards: network early exit, redacted reasons, recovery passed");
+    }
+
+    private static void MenuSampling()
+    {
+        var plugin = new Plugin { SaveSetting = false };
+        var menu = new UI.SaveSlotsMenu { Pointer = 101 };
+        int traceCount = 0;
+        plugin.OnMessage = line => { if (line.StartsWith("Phase 0 slot trace ")) traceCount++; };
+        plugin.Load();
+        try
+        {
+            var setup = Harmony.Records.Single(r => r.owner == Owner && r.Target.Name == "Setup").PatchMethod;
+            var back = Harmony.Records.Single(r => r.owner == Owner && r.Target.Name == "OnBackButtonClick").PatchMethod;
+            void Back() => back.Invoke(null, null);
+            for (int i = 0; i < 10; i++)
+            {
+                var panel = new SaveDataPanel { Pointer = 200 + i, parentMenu = menu, _slotIndex = i };
+                menu._saveDataPanels.Add(panel);
+                setup.Invoke(null, new object[] { panel, i });
+            }
+            string Read(int offset)
+            {
+                menu.Offset = offset;
+                int budget = 10;
+                var line = CampaignProbePatches.ReadSlotMenu(menu, ref budget);
+                if (budget != 0) throw new Exception("interrupted panel budget refunded");
+                return line;
+            }
+            for (int i = 0; i < KingdomThreeIslands.Core.SlotTrace.Limit; i++) Back();
+            var first = Read(0);
+            var moving = Read(10);
+            var last = Read(100);
+            Back();
+            var reopened = Read(0);
+            menu._saveDataPanels[4].BeforeRead = Back;
+            var interrupted = Read(100);
+            menu._saveDataPanels[4].BeforeRead = null;
+            if (traceCount != KingdomThreeIslands.Core.SlotTrace.Limit || !interrupted.Contains("list=selectionChanged") ||
+                interrupted.Contains("listIndex=") || interrupted.Contains("selectionRevision="))
+                throw new Exception("partial menu read escaped after trace exhaustion");
+            SlotWindows.CheckSamples(first, moving, last, reopened, interrupted, Read(100), Read(0));
+            var before = Read(0);
+            var revision = CampaignProbePatches.SelectionRevision;
+            void Rebind() => setup.Invoke(null, new object[] { menu._saveDataPanels[9], 9 });
+            Rebind();
+            if (before == Read(0) || revision != CampaignProbePatches.SelectionRevision)
+                throw new Exception("panel refresh did not independently invalidate scroll history");
+            menu._saveDataPanels[4].BeforeRead = Rebind;
+            if (!Read(100).Contains("list=selectionChanged")) throw new Exception("mid-sample Setup accepted");
+            menu._saveDataPanels[4].BeforeRead = null;
+            before = Read(0);
+            int budget = 10;
+            CampaignProbePatches.ReadSlotMenu(new UI.SaveSlotsMenu { Pointer = 102 }, ref budget);
+            if (before == Read(0)) throw new Exception("joined samples across menus");
+        }
+        finally { plugin.Unload(); }
+    }
+
+    private static void MenuTransitions(bool observe)
+    {
+        var plugin = new Plugin { SaveSetting = observe };
+        var preview = new FiveIslandPreviewLifetime();
+        var flow = preview.Flow;
+        void Home() => flow.SetHome(42, 7, true, true, CampaignProbePatches.SelectionRevision);
+        plugin.Load();
+        try
+        {
+            foreach (string action in new[] { "OnBackButtonClick", "LoadCampaign", "StartNewCampaign", "RestartCampaign" })
+            {
+                var callback = Harmony.Records.Single(r => r.owner == Owner && r.Target.Name == action).PatchMethod;
+                void Notify() => callback.Invoke(null, action == "OnBackButtonClick" ? null : new object[] { new UI.SaveSlotsMenu(), 0 });
+                Home();
+                flow.HandleLauncherKeys(true, false, false, false);
+                flow.HandleLauncherKeys(false, false, false, true);
+                if (!flow.Choosing || flow.Difficulty != 3) throw new Exception("menu test setup");
+                Notify();
+                Home();
+                if (!flow.LauncherVisible || flow.Choosing || flow.Difficulty != 2)
+                    throw new Exception($"{action} retained difficulty (observe={observe})");
+                foreach (var page in new[] { FiveIslandEntryPage.Entry, FiveIslandEntryPage.Confirm, FiveIslandEntryPage.Preview })
+                {
+                    for (int i = 0; i < (int)page; i++) preview.Refresh(42, 0, 7, true, false);
+                    if (flow.Page != page || !preview.Attached) throw new Exception("preview setup");
+                    Notify();
+                    preview.Refresh(42, 0, 7, true, false);
+                    if (flow.Page != FiveIslandEntryPage.Closed || flow.Session != null || preview.Attached || Harmony.Hooks.Count != 0)
+                        throw new Exception($"{action} retained {page} (observe={observe})");
+                }
+            }
+        }
+        finally { preview.Stop(); plugin.Unload(); }
+    }
+
+    private static void SavePath()
+    {
+        var root = GlobalSaveData._loaded = new GlobalSaveData();
+        var rows = root.campaigns;
+        var first = rows.Values[0]!;
+        var plugin = new Plugin { SaveSetting = true };
+        var log = new List<string>();
+        plugin.OnMessage = line => { if (line.StartsWith("saveObservation seq=")) log.Add(line); };
+        plugin.Load();
+        void Invoke(string method, params object[] args) => Harmony.Records.Single(r => r.owner == Owner &&
+            r.Target.Name == method).PatchMethod.Invoke(null, args);
+        void Created() => Invoke("CreateNewCampaign", 0, 0, first, root);
+        void Serialized() => Invoke("SerializeObjects");
+        void Callback() => Invoke("__Run_b__124_8", (Coatsink.Common.SaveLoadResult)0x48);
+        void Wrapper() => Invoke("_SaveAsync_b__0", (Coatsink.Common.SaveLoadResult)0x48);
+        void Returned(string scenario, bool match = false)
+        {
+            int count = log.Count;
+            Invoke("SaveAsync", root);
+            var expected = match ? "sameSnapshots" : "unknown";
+            if (log.Count != count + 1 || !log[^1].Contains("point=SaveReturned ") ||
+                !log[^1].Contains($"candidatePath={expected} request=unknown firstSave=unknown"))
+                throw new Exception("save path: " + scenario);
+        }
+        try
+        {
+            Created(); Serialized(); Returned("ordinary", true);
+            Returned("duplicate return");
+            var manager = new NetworkBigBoss { Pointer = 87 };
+            NetworkBigBoss.Read = () => manager;
+            try
+            {
+                Created(); Serialized(); Returned("stable manager without stubs", true);
+                Created(); Serialized(); manager.Pointer = 88; Returned("manager changed");
+                Created(); manager._clientGlobalStub = root; Serialized(); manager._clientGlobalStub = null;
+                Returned("transient global stub");
+                Created(); Serialized(); manager._clientCampaignStub = first; Returned("campaign stub");
+            }
+            finally { NetworkBigBoss.Read = () => null; }
+            Created(); Returned("no serialization");
+            Created(); Serialized(); Serialized(); Returned("duplicate serialization");
+            Created(); Serialized(); Invoke("set_currentCampaign", 1); Invoke("set_currentCampaign", 0);
+            Returned("switch back");
+            Created(); Serialized(); Invoke("OnBackButtonClick"); Returned("cancel");
+            foreach (var action in new[] { "LoadCampaign", "StartNewCampaign", "RestartCampaign" })
+            {
+                Created(); Invoke(action, new UI.SaveSlotsMenu(), 0); Serialized(); Returned(action);
+            }
+            Created(); Serialized(); int reads = GlobalSaveData.RootReads;
+            Task.Run(Callback).GetAwaiter().GetResult();
+            if (reads != GlobalSaveData.RootReads || !log[^1].Contains("result=saveSuccessFlag request=unknown firstSave=unknown"))
+                throw new Exception("callback read game state or claimed ownership");
+            Returned("early callback");
+            Created(); Serialized(); Returned("unchanged save or pending wrapper", true);
+            reads = GlobalSaveData.RootReads;
+            int start = log.Count;
+            Callback(); // 未变更时可直接回调；也可能是包装器内层的回调。
+            if (log.Count != start + 1 || !log[^1].Contains("point=GameCallback ")) throw new Exception("direct callback");
+            Wrapper(); Task.Run(Wrapper).GetAwaiter().GetResult();
+            if (reads != GlobalSaveData.RootReads || log.Count != start + 3 ||
+                log.Skip(start + 1).Any(s => !s.Contains("point=GlobalCallbackWrapper ")) ||
+                log.Skip(start).Any(s => !s.EndsWith("result=saveSuccessFlag request=unknown firstSave=unknown")))
+                throw new Exception("wrapper callbacks must remain independent");
+            Created(); Serialized(); Wrapper(); Returned("interleaved wrapper");
+            Created(); Serialized(); rows._version++; Returned("version");
+            Created(); rows.Values[1] = new() { Pointer = 123456789 }; Serialized(); rows.Values[1] = null;
+            Returned("transient later slot replacement");
+            Created(); Serialized(); rows.Values[0] = new() { Pointer = 456789123 }; Returned("target replaced");
+            rows.Values[0] = first;
+            Created(); Serialized(); first.currentLand++; Returned("land changed");
+            Invoke("CreateNewCampaign", 1, 0, first, root); Serialized(); Returned("wrong index");
+            Invoke("CreateNewCampaign", 0, 1, first, root); Serialized(); Returned("challenge");
+            Invoke("CreateNewCampaign", 0, 0, new CampaignSaveData { Pointer = 44 }, root); Serialized(); Returned("foreign result");
+            Created(); rows.BeforeRead = _ => throw new InvalidOperationException("private"); Serialized();
+            rows.BeforeRead = null; Returned("failed read");
+            Created(); rows.BeforeRead = _ => { rows.BeforeRead = null; Callback(); }; Serialized(); Returned("reentry");
+            Created(); Created(); Serialized(); Returned("duplicate creation");
+            var capture = plugin.OnMessage!;
+            plugin.OnMessage = line =>
+            {
+                capture(line);
+                if (!line.Contains("point=Created ")) return;
+                plugin.OnMessage = capture;
+                Serialized();
+            };
+            Created(); Returned("serialization inside creation log");
+            plugin.OnMessage = line =>
+            {
+                capture(line);
+                if (!line.Contains("point=Serialized ")) return;
+                plugin.OnMessage = capture;
+                throw new InvalidOperationException("private");
+            };
+            Created(); Serialized(); Returned("failed serialization log");
+            Created(); reads = GlobalSaveData.RootReads;
+            Task.Run(Serialized).GetAwaiter().GetResult();
+            if (reads != GlobalSaveData.RootReads) throw new Exception("off-thread serialization read game state");
+            Returned("off-thread serialization");
+            Created(); Serialized(); Returned("recovered", true);
+            if (log.Any(s => s.Contains("private") || s.Contains("123456789") || s.Contains("456789123")))
+                throw new Exception("save path redaction");
+        }
+        finally { plugin.Unload(); GlobalSaveData._loaded = null!; }
+        Console.WriteLine("Registered save callbacks: snapshot continuity, switch-back, stale, reentrant and reordered events passed");
+    }
+
+    private static void Case(bool? enabled, int at, bool after, bool retry)
+    {
+        void Check(bool ok, string stage)
+        {
+            if (!ok) throw new Exception($"campaign registration enabled={enabled} at={at} after={after} retry={retry}: {stage}");
+        }
+        var target = typeof(CampaignSaveData).GetMethod(nameof(CampaignSaveData.ApplyToScene))!;
+        var foreign = new Harmony.Record("foreign", target, target);
+        Harmony.Records.Add(foreign);
+        Harmony.Attempts.Clear();
+        Harmony.FailAt = at;
+        Harmony.After = after;
+        Harmony.FailRemoval = retry;
+        Harmony.Removals = Harmony.Verifications = 0;
+        Harmony.EarlySession = false;
+        var plugin = new Plugin { SaveSetting = enabled };
+        int attempts = at == 0 ? (enabled == true ? Expected.Length : 9) : at;
+        int installed = attempts - (at != 0 && !after ? 1 : 0);
+        void State(int count, bool? session, int removals)
+        {
+            Check(!Harmony.EarlySession && CampaignProbePatches.Installed == session, "session");
+            Check(Harmony.Attempts.SequenceEqual(Expected.Take(attempts)), "patch calls");
+            Check(Harmony.Records.Count == count + 1 && ReferenceEquals(Harmony.Records[0], foreign) &&
+                Harmony.Records.Skip(1).All(r => r.owner == Owner), "owner isolation");
+            Check(Harmony.Removals == removals, "unpatch calls");
+            Check(Harmony.Verifications == removals + (at == 0 ? 1 : 0), "owner verification");
+        }
+        plugin.Load();
+        if (at == 0)
+        {
+            State(installed, enabled ?? false, 0);
+            Check(plugin.Unload() == !retry, "first unload");
+        }
+        else Check(plugin.EntryCount == 0, "continued after failure");
+        State(retry ? installed : 0, null, 1);
+        if (retry)
+        {
+            plugin.Load(); // must not replace the retained owner
+            State(installed, null, 1);
+            Check(plugin.Unload(), "retry");
+        }
+        Check(plugin.Unload(), "idempotent unload");
+        State(0, null, retry ? 2 : 1);
+        Harmony.Records.Remove(foreign);
+    }
+}
+
+namespace HarmonyLib
+{
+    public partial class Harmony
+    {
+        internal sealed record Record(string owner, MethodBase Target, MethodInfo PatchMethod);
+        internal static readonly List<Record> Records = new();
+        internal static readonly List<string> Attempts = new();
+        internal static int FailAt, Removals, Verifications;
+        internal static bool After, FailRemoval, EarlySession;
+        internal string Id => id;
+        internal static IEnumerable<MethodBase> GetAllPatchedMethods()
+        {
+            EarlySession |= CampaignProbePatches.Installed.HasValue;
+            Verifications++;
+            return Records.Select(r => r.Target).Distinct();
+        }
+        internal sealed class Info(MethodBase target)
+        {
+            internal IEnumerable<Record> Postfixes => Records.Where(r => r.Target == target);
+            internal Record[] Prefixes => Array.Empty<Record>();
+            internal Record[] Transpilers => Array.Empty<Record>();
+            internal Record[] Finalizers => Array.Empty<Record>();
+            internal Record[] ILManipulators => Array.Empty<Record>();
+        }
+        internal static Info GetPatchInfo(MethodBase target) => new(target);
+        internal void Patch(MethodBase target, HarmonyMethod postfix)
+        {
+            EarlySession |= CampaignProbePatches.Installed.HasValue;
+            Attempts.Add(target.Name);
+            bool fail = Attempts.Count == FailAt;
+            if (fail && !After) throw new InvalidOperationException();
+            Records.Add(new Record(Id, target, postfix.Method));
+            if (fail) throw new InvalidOperationException();
+        }
+        private void RemoveOwner()
+        {
+            EarlySession |= CampaignProbePatches.Installed.HasValue;
+            Cleanup.Calls.Add("unpatch");
+            Removals++;
+            if (FailRemoval) { FailRemoval = false; throw new InvalidOperationException(); }
+            Records.RemoveAll(r => r.owner == Id);
+        }
+    }
+}

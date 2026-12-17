@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../src/Campaigns/Content.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Core/SaveObservation.cs" />
+    <Compile Include="../../src/Models/FiveIslandLayout.cs;../../src/Models/FiveIslandVoyage.cs" />
+    <Compile Include="../../src/Core/SlotTrace.cs;../../src/Core/ProbeSampling.cs" />
+    <Compile Include="../../src/Plugin.cs;../../src/PluginInfo.cs;Cleanup.cs.txt" />
+    <Compile Include="../../src/Presenters/FiveIslandEntryFlow.cs;../../src/Presenters/FiveIslandPreviewLifetime.cs;EntryTests.cs.txt" />
+    <Compile Include="../../src/Core/SlotPairing.cs;../../src/Patches/CampaignProbePatches.cs" />
+    <Compile Include="Registration.cs.txt;Interop.cs.txt" />
+    <Compile Include="Program.cs.txt;SlotWindows.cs.txt" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,206 @@
+using BepInEx.Logging;
+using HarmonyLib;
+
+// Compile the real Plugin against throwing stand-ins; no game assemblies loaded.
+internal static class Cleanup
+{
+    internal static readonly List<string> Calls = new();
+    private static bool fail;
+    internal static int Warnings;
+    internal static void Step(string name)
+    {
+        Calls.Add(name);
+        if (fail) throw new InvalidOperationException();
+    }
+    internal static void Test()
+    {
+        Registration.Run();
+        var root = BepInEx.Paths.ConfigPath;
+        var directory = Path.Combine(root, "KingdomThreeIslands", "five-islands");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "island2.json"), "{\"sites\":[{\"item\":\"missing.mount\"}]}");
+            string? reason = null;
+            var invalid = new KingdomThreeIslands.Plugin { OnMessage = s => reason = s };
+            invalid.Load();
+            if (invalid.EntryCount != 0 || reason?.Contains("island2.json") != true || !reason.Contains("missing.mount") || !invalid.Unload())
+                throw new Exception("Invalid island configuration did not block entry with a useful error");
+        }
+        finally { Directory.Delete(root, true); }
+        foreach (var launcher in new bool?[] { null, false, true })
+        foreach (var hotkeys in new bool?[] { null, false, true })
+        foreach (var preview in new bool?[] { null, false, true })
+        {
+            Calls.Clear();
+            Warnings = 0;
+            var instance = new KingdomThreeIslands.Plugin { LauncherSetting = launcher, PreviewSetting = preview, HotkeysSetting = hotkeys };
+            var showLauncher = launcher ?? true;
+            var allowPreview = preview ?? false;
+            var expectedCount = showLauncher || allowPreview ? 1 : 0;
+            instance.Load();
+            var installed = KingdomThreeIslands.Patches.CampaignProbePatches.Installed;
+            var unloaded = instance.Unload();
+            if (installed != false || instance.EntryCount != expectedCount || instance.Starts.Count != expectedCount ||
+                (expectedCount == 1 && instance.Starts[0] != (showLauncher, allowPreview, hotkeys ?? false)) ||
+                !unloaded || Warnings != 0 || !Calls.Contains("observer.stop"))
+                throw new Exception($"Entry configuration failed: launcher={launcher?.ToString() ?? "default"}, preview={preview?.ToString() ?? "default"}");
+        }
+        Console.WriteLine("Launcher default-on, hotkeys and preview default-off: 27 configurations passed");
+        foreach (var enabled in new[] { false, true })
+        {
+            var plugin = new KingdomThreeIslands.Plugin { SaveSetting = enabled };
+            plugin.Load();
+            var installed = KingdomThreeIslands.Patches.CampaignProbePatches.Installed;
+            if (!plugin.Unload() || installed != enabled) throw new Exception("Save observation setting");
+        }
+        Console.WriteLine("Save observation default-off and explicit off/on passed");
+        foreach (var inject in new[] { false, true })
+        {
+            Calls.Clear();
+            Warnings = 0;
+            fail = inject;
+            var plugin = new KingdomThreeIslands.Plugin { PreviewSetting = true };
+            plugin.Load();
+            var destroy = inject ? "" : "preview.destroy,";
+            if (plugin.Unload() == inject || Warnings != (inject ? 5 : 0) ||
+                string.Join(',', Calls) != $"preview.stop,preview.disable,{destroy}observer.stop,observer.disable,observer.destroy,unpatch")
+                throw new Exception("Cleanup did not complete in order");
+            fail = false;
+            Calls.Clear();
+            if (!plugin.Unload() || Calls.Count != (inject ? 6 : 0)) throw new Exception("Cleanup retry");
+        }
+        Calls.Clear();
+        var retry = new KingdomThreeIslands.Plugin { PreviewSetting = true };
+        Harmony.UnpatchFailures = 2;
+        retry.Load();
+        for (int i = 0; i < 2; i++)
+        {
+            if (retry.Unload() || Calls.Contains("preview.destroy") || Harmony.Hooks.Count != 6)
+                throw new Exception("Lost preview owner during failed detach");
+            retry.Load();
+            if (retry.EntryCount != 1) throw new Exception("Replaced pending preview");
+        }
+        if (!retry.Unload() || Harmony.Hooks.Count != 0 || Calls.Count(x => x == "preview.destroy") != 1)
+            throw new Exception("Preview owner retry failed");
+        Console.WriteLine("Unload success, fault and retry checks passed");
+    }
+}
+namespace BepInEx { public class BepInPlugin(string id, string name, string version) : Attribute { public string Id => id + name + version; } }
+namespace BepInEx
+{
+    internal static class Paths
+    {
+        internal static readonly string ConfigPath = Path.Combine(Path.GetTempPath(), "opencode", "ktc-catalog-" + Guid.NewGuid().ToString("N"));
+    }
+}
+namespace BepInEx.Logging
+{
+    public enum LogLevel { Info, Warning }
+    public class ManualLogSource
+    {
+        public Action<string>? OnMessage { get; set; }
+        public void Log(LogLevel level, string message)
+        {
+            OnMessage?.Invoke(message);
+            if (level == LogLevel.Warning) Cleanup.Warnings++;
+        }
+    }
+}
+namespace BepInEx.Unity.IL2CPP
+{
+    public abstract class BasePlugin : ManualLogSource
+    {
+        protected new ManualLogSource Log => this;
+        protected BasePlugin Config => this;
+        public bool? LauncherSetting { get; init; }
+        public bool? HotkeysSetting { get; init; }
+        public bool? SaveSetting { get; init; }
+        public bool? PreviewSetting { get; init; }
+        public int EntryCount { get; private set; }
+        internal readonly List<(bool ShowLauncher, bool AllowPreview, bool Hotkeys)> Starts = new();
+        public record ConfigEntry(bool Value);
+        public ConfigEntry Bind(string section, string key, bool value, string description) =>
+            new((section, key) switch
+            {
+                ("General", "EnableFiveIslandLauncherHotkeys") => HotkeysSetting ?? value,
+                ("General", "ShowFiveIslandLauncher") => LauncherSetting ?? value,
+                ("Diagnostics", "EnableSaveObservation") => SaveSetting ?? value,
+                ("Diagnostics", "EnableEntryPreview") => PreviewSetting ?? value,
+                _ => value
+            });
+        protected T AddComponent<T>() where T : new()
+        {
+            if (typeof(T) == typeof(KingdomThreeIslands.Presenters.FiveIslandFirstSlotEntry)) EntryCount++;
+            return new();
+        }
+        public abstract void Load();
+        public abstract bool Unload();
+    }
+}
+namespace HarmonyLib
+{
+    public class HarmonyMethod(System.Reflection.MethodInfo method)
+    {
+        public System.Reflection.MethodInfo Method => method;
+        public Action<BiomeSelect> Invoke => method.CreateDelegate<Action<BiomeSelect>>();
+    }
+    public partial class Harmony(string id)
+    {
+        internal static readonly Dictionary<string, Action<BiomeSelect>> Hooks = new();
+        internal static bool Fail;
+        public void Patch(System.Reflection.MethodInfo target, HarmonyMethod prefix)
+        {
+            if (!id.EndsWith(".preview.lifecycle")) throw new Exception("preview owner");
+            Hooks.Add(target.Name, prefix.Invoke);
+            if (Fail) throw new InvalidOperationException();
+        }
+        internal static int UnpatchFailures;
+        public void UnpatchSelf()
+        {
+            if (!id.EndsWith(".preview.lifecycle")) { RemoveOwner(); return; }
+            if (UnpatchFailures > 0) { UnpatchFailures--; throw new InvalidOperationException(); }
+            Hooks.Clear();
+        }
+    }
+}
+public partial class BiomeSelect(IntPtr pointer)
+{
+    public IntPtr Pointer => pointer;
+    public void MoveScreenVertical(int direction) { }
+    public void CloseBiomeSelect() { }
+    public void ShowBiomeSelect(object challenge) { }
+    public void ShowSkinSelect(int a, int b, bool c) { }
+    public void ResetVariables() { }
+    public void OnDestroy() { }
+}
+namespace UnityEngine
+{
+    public class Object(string id)
+    {
+        public bool enabled { set => Cleanup.Step(id + ".disable"); }
+        private void DestroySelf() => Cleanup.Step(id + ".destroy");
+        public static void Destroy(Object component) => component.DestroySelf();
+    }
+}
+namespace KingdomThreeIslands.Presenters
+{
+    public class FiveIslandFirstSlotEntry() : UnityEngine.Object("preview")
+    {
+        private readonly FiveIslandPreviewLifetime lifetime = new();
+        public void StartEntry(object log, bool showLauncher, bool allowPreview, bool hotkeys)
+        {
+            ((BepInEx.Unity.IL2CPP.BasePlugin)log).Starts.Add((showLauncher, allowPreview, hotkeys));
+            if (allowPreview && Harmony.UnpatchFailures > 0) lifetime.Refresh((IntPtr)1, 0, (IntPtr)2, true, false);
+        }
+        public void StopEntry() { Cleanup.Step("preview.stop"); lifetime.Stop(); }
+    }
+}
+namespace KingdomThreeIslands.Core
+{
+    public class Phase0ProbeDriver() : UnityEngine.Object("observer")
+    {
+        public void StartObserving(object log) { }
+        public void StopObserving() => Cleanup.Step("observer.stop");
+    }
+}

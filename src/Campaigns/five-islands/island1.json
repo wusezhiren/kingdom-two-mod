@@ -1,0 +1,12 @@
+{
+  "sites": [
+    {"item":"core.camp", "count":3},
+    {"item":"core.merchant"},
+    {"item":"core.chest", "diamonds":3},
+    {"item":"core.griffin", "marker":8},
+    {"item":"extras.thor"},
+    {"item":"extras.ra"},
+    {"item":"core.stable", "marker":2},
+    {"item":"core.archer", "marker":1}
+  ]
+}

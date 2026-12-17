@@ -1,0 +1,591 @@
+using KingdomThreeIslands.Models;
+using P = KingdomThreeIslands.Models.FirstSlotWritePolicy;
+using System.Threading;
+
+await Task.Run(Suite).WaitAsync(TimeSpan.FromSeconds(8));
+static async Task Suite()
+{
+var tests = new List<string>();
+void Check(bool ok, string name) { if (!ok) throw new Exception("FAIL: " + name); tests.Add(name); }
+void Reject(Action action, string name) { try { action(); throw new Exception("FAIL: accepted " + name); } catch (ArgumentException) { tests.Add(name); } }
+
+FirstSlotSession session = null!;
+Guid currentId = default;
+Func<FirstSlotCurrent, Task<FirstSlotCurrent?>>? transform = null;
+int reads = 0;
+ControlledAdapter backupSource = new();
+bool overwrite = false;
+void Reset()
+{
+    currentId = Guid.NewGuid();
+    transform = null;
+    reads = 0;
+    session = FirstSlotSession.Simulate(nonce => {
+        reads++;
+        var binding = new P.Binding(currentId, session.Selection, nonce);
+        var facts = Facts("ctx", currentId, binding: binding);
+        if (backupSource.BackupOperation == currentId)
+            facts = facts with { Backup = new(0, new("proof", "ctx", P.EvidencePurpose.FirstSlotBackup, binding),
+                backupSource.BackupId, facts.Observation!.Original) };
+        var state = new FirstSlotCurrent(1, new(P.Operation.CreateModCampaign, 0, "ctx", currentId, 0,
+            facts.Observation!.Path, binding, SelectedDifficulty: 2), facts);
+        return transform == null ? Task.FromResult<FirstSlotCurrent?>(state) : transform(state);
+    });
+}
+Reset();
+var valid = MakePlan(id: currentId);
+FirstSlotTransactionCoordinator New(ControlledAdapter adapter)
+{
+    backupSource = adapter;
+    Reset();
+    valid = MakePlan(id: currentId);
+    return new(adapter, session);
+}
+Reject(() => MakePlan(nullPolicy: true), "plan-null-policy");
+Reject(() => MakePlan(nullFacts: true), "plan-null-facts");
+Reject(() => MakePlan(mode: "VanillaCampaign"), "plan-vanilla-mode");
+Reject(() => MakePlan(ui: 2), "plan-ui-slot-2");
+Reject(() => MakePlan(slot: -1), "plan-negative-native-slot");
+Reject(() => MakePlan(context: " "), "plan-empty-context");
+var id = valid.OperationId;
+Reject(() => MakePlan(id: id, context: "ctx", facts: Facts("other", id)), "plan-wrong-context");
+Reject(() => MakePlan(id: id, facts: Facts("ctx", id, wrongPurpose: true)), "plan-wrong-purpose");
+Reject(() => MakePlan(operation: (FirstSlotWritePolicy.Operation)999), "plan-unknown-operation");
+Reject(() => MakePlan(operation: FirstSlotWritePolicy.Operation.VanillaCampaign), "plan-vanilla-operation");
+Reject(() => MakePlan(id: id, facts: Facts("ctx", id, emptySource: true)), "plan-empty-source-id");
+
+Check(valid.ModeId == "kingdomthreeislands.independent-five-island", "preview-mode");
+Reject(() => MakePlan(mode: "FiveIslandCampaign"), "old-mode");
+Reject(() => MakePlan(operation: default), "default-operation");
+var req = valid.PolicyRequest;
+Reject(() => MakePlan(id: id, policy: req with { NativeSlot = null }), "unknown-slot");
+Reject(() => MakePlan(id: id, policy: req with { NativeSlot = 1 }), "request-slot");
+Reject(() => MakePlan(id: id, policy: req with { ContextId = "other" }), "request-context");
+Check(valid.Facts.Backup == null, "plan-before-backup");
+var obs = valid.Facts.Observation!;
+foreach (var (name, build) in new (string, Func<FirstSlotOperationPlan>)[] {
+    ("plan-id-mismatch", () => MakePlan(policy: req, facts: valid.Facts)),
+    ("empty-id", () => MakePlan(id: Guid.Empty)),
+    ("vanilla", () => MakePlan(operation: P.Operation.VanillaCampaign)),
+    ("challenge", () => MakePlan(id: id, policy: req with { Challenge = 1 })),
+    ("recovery", () => MakePlan(id: id, policy: req with { Path = P.CreationPath.LoadFailureRecovery })),
+    ("unknown-range", () => MakePlan(id: id, facts: valid.Facts with { Range = null })),
+    ("query-false", () => MakePlan(id: id, facts: valid.Facts with { Observation = obs with { State = P.SlotState.QueryReturnedFalse } })),
+    ("occupied", () => MakePlan(id: id, facts: valid.Facts with { Observation = obs with { State = P.SlotState.Occupied } }))
+})
+{
+    var adapter = new ControlledAdapter();
+    using var coordinator = new FirstSlotTransactionCoordinator(adapter);
+    Reject(() => { _ = coordinator.StartAsync(build()); }, name);
+    Check(adapter.Backups == 0 && adapter.Commits == 0, name + "-zero-calls");
+}
+var nullAdapter = new ControlledAdapter();
+using (var c = new FirstSlotTransactionCoordinator(nullAdapter))
+{
+    Check((await c.StartAsync(null)).State == FirstSlotTransactionState.Rejected && nullAdapter.Backups == 0, "coordinator-null-plan-zero-calls");
+}
+
+var happy = new ControlledAdapter();
+using (var c = New(happy))
+{
+    happy.BackupResult = p => Receipt(p, FirstSlotReceiptPhase.Backup);
+    happy.CommitResult = p => Receipt(p, FirstSlotReceiptPhase.Commit);
+    var result = await c.StartAsync(valid);
+    Check(result.State == FirstSlotTransactionState.Committed && happy.Backups == 1 && happy.Commits == 1, "happy-backup-then-commit");
+}
+
+var syncBackupThrow = new ControlledAdapter { BackupThrow = true };
+using (var c = New(syncBackupThrow))
+    Check((await c.StartAsync(valid)).State == FirstSlotTransactionState.BackupFailed && syncBackupThrow.Commits == 0, "backup-synchronous-throw");
+
+foreach (var field in new[] { "opId", "context", "nativeSlot", "phase" })
+{
+    var f = new ControlledAdapter { BackupResult = p => Mutate(Receipt(p, FirstSlotReceiptPhase.Backup), field) };
+    using var c = New(f);
+    var r = await c.StartAsync(valid);
+    Check(r.State == FirstSlotTransactionState.BackupFailed && f.Commits == 0, "backup-receipt-mismatch-" + field);
+}
+foreach (var field in new[] { "opId", "context", "nativeSlot", "phase" })
+{
+    var f = new ControlledAdapter { BackupResult = p => Receipt(p, FirstSlotReceiptPhase.Backup), CommitResult = p => Mutate(Receipt(p, FirstSlotReceiptPhase.Commit), field) };
+    using var c = New(f);
+    var r = await c.StartAsync(valid);
+    Check(r.State == FirstSlotTransactionState.CommitOutcomeUnknown && f.Commits == 1, "commit-receipt-mismatch-" + field);
+}
+
+var ctsBackup = new ControlledAdapter();
+using (var c = New(ctsBackup))
+{
+    using var cancel = new CancellationTokenSource();
+    cancel.Cancel();
+    var r = await c.StartAsync(valid, cancel.Token);
+    Check(r.State == FirstSlotTransactionState.CanceledBeforeCommit && ctsBackup.Backups == 0, "cancel-before-start-zero-calls");
+}
+
+var pendingBackup = new ControlledAdapter { HoldBackup = true };
+using (var c = New(pendingBackup))
+{
+    using var cancel = new CancellationTokenSource();
+    var first = c.StartAsync(valid, cancel.Token);
+    cancel.Cancel();
+    var second = await c.StartAsync(MakePlan());
+    Check(second.State == FirstSlotTransactionState.Rejected && pendingBackup.Commits == 0, "cancel-pending-backup-flight-held");
+    pendingBackup.ReleaseBackup(Receipt(pendingBackup.PendingPlan!, FirstSlotReceiptPhase.Backup));
+    var result = await first;
+    Check(result.State == FirstSlotTransactionState.CanceledBeforeCommit && pendingBackup.Commits == 0, "late-backup-completion-ignored");
+    Check(c.CurrentState is null, "flight-released-after-backup-settled");
+}
+
+var pendingCommit = new ControlledAdapter { HoldCommit = true };
+using (var c = New(pendingCommit))
+{
+    using var cancel = new CancellationTokenSource();
+    var first = c.StartAsync(valid, cancel.Token);
+    pendingCommit.ReleaseBackup(Receipt(pendingCommit.PendingPlan!, FirstSlotReceiptPhase.Backup));
+    await pendingCommit.CommitEntered.Task;
+    cancel.Cancel();
+    var second = await c.StartAsync(MakePlan());
+    Check(second.State == FirstSlotTransactionState.Rejected && c.CurrentState == FirstSlotTransactionState.Committing, "commit-pending-cancel-keeps-flight");
+    pendingCommit.ReleaseCommit(Receipt(pendingCommit.PendingPlan!, FirstSlotReceiptPhase.Commit));
+    var result = await first;
+    Check(result.State == FirstSlotTransactionState.Committed && result.CancelTooLate, "commit-pending-cancel-too-late-success");
+}
+
+var commitThrow = new ControlledAdapter { BackupResult = p => Receipt(p, FirstSlotReceiptPhase.Backup), CommitThrow = true };
+using (var c = New(commitThrow))
+    Check((await c.StartAsync(valid)).State == FirstSlotTransactionState.CommitOutcomeUnknown, "commit-throw-outcome-unknown");
+
+var disposeAdapter = new ControlledAdapter { HoldBackup = true };
+var disposeCoordinator = New(disposeAdapter);
+var disposeTask = disposeCoordinator.StartAsync(valid);
+disposeCoordinator.Dispose(); disposeCoordinator.Dispose();
+Check((await disposeCoordinator.StartAsync(MakePlan())).State == FirstSlotTransactionState.Rejected, "dispose-idempotent-and-reject-new-start");
+disposeAdapter.ReleaseBackup(Receipt(disposeAdapter.PendingPlan!, FirstSlotReceiptPhase.Backup));
+Check((await disposeTask).State == FirstSlotTransactionState.CanceledBeforeCommit && disposeAdapter.Commits == 0, "dispose-pending-settles-before-release");
+
+var nested = new ControlledAdapter { HoldBackup = true };
+FirstSlotTransactionCoordinator? nestedCoordinator = null;
+Task<FirstSlotTransactionResult>? nestedStart = null;
+nested.BackupCallback = p => { nestedStart = nestedCoordinator!.StartAsync(MakePlan()); nestedCoordinator.Dispose(); };
+nestedCoordinator = New(nested);
+var outer = nestedCoordinator.StartAsync(valid);
+var nestedRejected = await nestedStart!;
+Check(nestedRejected.State == FirstSlotTransactionState.Rejected && nested.Backups == 1, "adapter-sync-reentry-dispose-no-deadlock");
+nested.ReleaseBackup(Receipt(nested.PendingPlan!, FirstSlotReceiptPhase.Backup));
+Check((await outer).State == FirstSlotTransactionState.CanceledBeforeCommit && nested.Commits == 0, "reentrant-dispose-cancels-before-commit");
+
+var staleAdapter = new ControlledAdapter();
+using (var c = New(staleAdapter))
+{
+    var old = valid;
+    staleAdapter.BackupResult = p => Receipt(p, FirstSlotReceiptPhase.Backup, success: false);
+    var oldTask = c.StartAsync(old);
+    Check((await oldTask).State == FirstSlotTransactionState.BackupFailed, "stale-setup-old-finishes");
+    var newer = MakePlan(id: currentId = Guid.NewGuid());
+    staleAdapter.BackupResult = p => Receipt(p, FirstSlotReceiptPhase.Backup);
+    staleAdapter.CommitResult = p => Receipt(p, FirstSlotReceiptPhase.Commit);
+    var newTask = c.StartAsync(newer);
+    Check((await newTask).State == FirstSlotTransactionState.Committed, "new-operation-settles");
+    Check(c.CurrentState is null && staleAdapter.Commits == 1, "old-settled-operation-does-not-alter-new-terminal-state");
+}
+
+var barrierAdapter = new ControlledAdapter { HoldBackup = true };
+using (var c = New(barrierAdapter))
+{
+    using var barrier = new Barrier(3);
+    Task<FirstSlotTransactionResult> Begin() { barrier.SignalAndWait(); return c.StartAsync(valid); }
+    var a = Task.Run(Begin); var b = Task.Run(Begin); barrier.SignalAndWait();
+    var busy = await (await Task.WhenAny(a, b));
+    await barrierAdapter.BackupEntered.Task;
+    Check(busy.State == FirstSlotTransactionState.Rejected && (a.IsCompleted ^ b.IsCompleted) && barrierAdapter.Backups == 1, "concurrent-start-barrier-single-flight");
+    barrierAdapter.ReleaseBackup(Receipt(barrierAdapter.PendingPlan!, FirstSlotReceiptPhase.Backup, success: false));
+    var results = await Task.WhenAll(a, b);
+    Check(results.Count(x => x.State == FirstSlotTransactionState.Rejected) == 1 && results.Count(x => x.State == FirstSlotTransactionState.BackupFailed) == 1, "concurrent-start-both-results");
+}
+
+foreach (bool commit in new[]{false,true})
+{
+    var phase = commit ? FirstSlotReceiptPhase.Commit : FirstSlotReceiptPhase.Backup;
+    foreach (var kind in new[]{"null","negative","fault","OCE","canceledTask","success"})
+    {
+        Task<FirstSlotAdapterReceipt> Response(FirstSlotOperationPlan p) => kind switch {
+            "null" => Task.FromResult<FirstSlotAdapterReceipt>(null!),
+            "fault" => Task.FromException<FirstSlotAdapterReceipt>(new InvalidOperationException()),
+            "OCE" => throw new OperationCanceledException(),
+            "canceledTask" => Task.FromCanceled<FirstSlotAdapterReceipt>(new CancellationToken(true)),
+            _ => Task.FromResult(Receipt(p,phase,kind=="success")) };
+        var f = new ControlledAdapter();
+        if(commit) f.C=Response; else f.B=Response;
+        using var c = New(f);
+        var r = await c.StartAsync(valid);
+        var expected = kind=="success" ? FirstSlotTransactionState.Committed : commit ? FirstSlotTransactionState.CommitOutcomeUnknown : FirstSlotTransactionState.BackupFailed;
+        Check(r.State==expected && !r.CancelTooLate && f.Backups==1 && f.Commits==(commit||kind=="success"?1:0), $"{phase}-{kind}");
+    }
+    foreach(var intent in new[]{"inline-token","dispose"})
+    {
+        var gate = new TaskCompletionSource<FirstSlotAdapterReceipt>();
+        var f = new ControlledAdapter();
+        if(commit) f.C=_=>gate.Task; else f.B=_=>gate.Task;
+        using var c = New(f);
+        using var source = new CancellationTokenSource();
+        var task = c.StartAsync(valid,source.Token);
+        bool inline=false;
+        void Settle(){ gate.SetResult(Receipt(valid,phase)); inline=task.IsCompletedSuccessfully; }
+        if(intent=="inline-token") {
+            using var reg=source.Token.Register(Settle);
+            source.Cancel();
+        } else {
+            c.Dispose(); c.Dispose();
+            Check(!source.IsCancellationRequested && !task.IsCompleted && c.CurrentState!=null,$"{phase}-dispose-waits");
+            Settle();
+        }
+        var result=await task;
+        Check(inline && result.CancelTooLate==commit && f.Commits==(commit?1:0) && result.State==(commit?FirstSlotTransactionState.Committed:FirstSlotTransactionState.CanceledBeforeCommit),$"{phase}-{intent}-boundary");
+    }
+}
+foreach(var kind in new[]{"success","failed","canceled","unknown"}) {
+    var f=new ControlledAdapter{BackupThrow=kind=="failed",CommitThrow=kind=="unknown"};
+    using var c=New(f);
+    var first=await c.StartAsync(valid,new CancellationToken(kind=="canceled"));
+    var calls=(f.Backups,f.Commits);
+    var clone=new FirstSlotOperationPlan(valid.OperationId,valid.ModeId,1,valid.ContextId,valid.NativeSlot,valid.PolicyRequest,valid.Facts);
+    var expected=kind switch {
+        "success"=>FirstSlotTransactionState.Committed,
+        "failed"=>FirstSlotTransactionState.BackupFailed,
+        "canceled"=>FirstSlotTransactionState.CanceledBeforeCommit,
+        _=>FirstSlotTransactionState.CommitOutcomeUnknown };
+    using var other = new FirstSlotTransactionCoordinator(f, session);
+    Check((await other.StartAsync(clone)).State == FirstSlotTransactionState.Rejected && calls == (f.Backups, f.Commits), "cross-session-owner-" + kind);
+    Check(first.State==expected && (await c.StartAsync(valid)).State==FirstSlotTransactionState.Rejected && (await c.StartAsync(clone)).State==FirstSlotTransactionState.Rejected && calls==(f.Backups,f.Commits),"replay-"+kind);
+}
+{
+    using var old=new CancellationTokenSource();
+    var f=new ControlledAdapter{HoldBackup=true};
+    using var c=New(f);
+    var first=c.StartAsync(valid,old.Token);
+    var next=MakePlan();
+    Check((await c.StartAsync(next)).State==FirstSlotTransactionState.Rejected && !first.IsCompleted,"busy-reject");
+    f.ReleaseBackup(Receipt(valid,FirstSlotReceiptPhase.Backup));
+    var one=await first;
+    var gate=new TaskCompletionSource<FirstSlotAdapterReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
+    f.B=_=>gate.Task;
+    currentId = next.OperationId;
+    var second=c.StartAsync(next);
+    old.Cancel();
+    Check(!second.IsCompleted && c.CurrentState==FirstSlotTransactionState.PreparingBackup && f.Backups==2,"busy-id-not-consumed");
+    gate.SetResult(Receipt(next,FirstSlotReceiptPhase.Backup));
+    Check((await second).State==FirstSlotTransactionState.Committed && !one.CancelTooLate && f.Commits==2,"stale-token-isolated");
+}
+{
+    var f=new ControlledAdapter{HoldBackup=true};
+    using var c=New(f);
+    using var ct=new CancellationTokenSource();
+    f.BackupCallback=_=>ct.Cancel();
+    var task=c.StartAsync(valid,ct.Token);
+    Check(!task.IsCompleted && (await c.StartAsync(MakePlan())).State==FirstSlotTransactionState.Rejected,"sync-cancel-held");
+    f.ReleaseBackup(Receipt(valid,FirstSlotReceiptPhase.Backup));
+    Check((await task).State==FirstSlotTransactionState.CanceledBeforeCommit && f.Commits==0,"sync-cancel-settled");
+}
+{
+    var gate=new TaskCompletionSource<FirstSlotAdapterReceipt>();
+    var f=new ControlledAdapter{B=_=>gate.Task};
+    using var c=New(f);
+    using var source=new CancellationTokenSource();
+    var task=c.StartAsync(valid,source.Token);
+    bool joined=false;
+    using var reg=source.Token.Register(()=>{
+        var worker=new Thread(()=>gate.SetResult(Receipt(valid,FirstSlotReceiptPhase.Backup))){IsBackground=true};
+        worker.Start(); joined=worker.Join(2000);
+    });
+    source.Cancel();
+    Check(joined && source.Token.WaitHandle.WaitOne(0) && (await task).State==FirstSlotTransactionState.CanceledBeforeCommit && f.Commits==0,"cross-thread-inline-no-wait-cycle");
+}
+{
+    var f = new ControlledAdapter();
+    using var c = new FirstSlotTransactionCoordinator(f);
+    Check((await c.StartAsync(valid)).State == FirstSlotTransactionState.Rejected && (f.Backups,f.Commits) == (0,0), "adapter-alone");
+}
+foreach (bool during in new[]{false,true})
+foreach (var change in new[]{"switch-back", "operation", "session", "difficulty"})
+{
+    var f = new ControlledAdapter { HoldBackup = during };
+    using var c = New(f);
+    var plan = valid;
+    var task = during ? c.StartAsync(plan) : null;
+    if (change == "difficulty")
+    {
+        if (during) await f.BackupEntered.Task;
+        transform = s => Task.FromResult<FirstSlotCurrent?>(s with { Request = s.Request with { SelectedDifficulty = 3 } });
+    }
+    if (change == "operation") currentId = Guid.NewGuid();
+    if (change == "switch-back") { session.ChangeSelection(); session.ChangeSelection(); }
+    if (change == "session") session.Invalidate();
+    if (during) f.ReleaseBackup(Receipt(plan, FirstSlotReceiptPhase.Backup));
+    var result = await (task ?? c.StartAsync(plan));
+    Check(result.State == FirstSlotTransactionState.Rejected && (f.Backups,f.Commits) == (during ? 1 : 0,0), $"changed-{during}-{change}");
+}
+foreach (bool during in new[]{false,true})
+foreach (string fault in new[]{"ui","native","challenge","path","context","operation","range","partial","query","occupied",
+    "mapping","backup","global","side","bounds","empty","cached","throw","null","aba","invalid","cancel","dispose"})
+{
+    var f = new ControlledAdapter { HoldBackup = during };
+    using var c = New(f);
+    using var ct = new CancellationTokenSource();
+    var gate = new TaskCompletionSource<FirstSlotCurrent?>();
+    var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    FirstSlotCurrent? pending = null;
+    FirstSlotCurrent? cached = null;
+    transform = s => {
+        if (during && reads == 1) return Task.FromResult(cached = s)!;
+        var x = s.Facts;
+        var old = valid.Facts;
+        FirstSlotCurrent With(P.Facts facts) => s with { Facts = facts };
+        pending = fault switch {
+            "ui" => s with { UiSlot = 2 },
+            "native" => s with { Request = s.Request with { NativeSlot = 1 } },
+            "challenge" => s with { Request = s.Request with { Challenge = 1 } },
+            "path" => s with { Request = s.Request with { Path = P.CreationPath.LoadFailureRecovery } },
+            "context" => s with { Request = s.Request with { ContextId = "other" } },
+            "operation" => s with { Request = s.Request with { OperationId = Guid.NewGuid() } },
+            "range" => With(x with { Range = x.Range! with { EndExclusive = 2 } }),
+            "partial" => With(x with { Range = x.Range! with { CompleteQuery = false } }),
+            "query" => With(x with { Observation = x.Observation! with { QuerySucceeded = false } }),
+            "occupied" => With(x with { Observation = x.Observation! with { State = P.SlotState.Occupied } }),
+            "mapping" => With(x with { Mapping = old.Mapping }),
+            "backup" => With(x with { Backup = during ? null : new(0, new("old", "ctx", P.EvidencePurpose.FirstSlotBackup, s.Request.Binding), Guid.NewGuid(), x.Observation!.Original) }),
+            "global" => With(x with { GlobalPreservation = old.GlobalPreservation }),
+            "side" => With(x with { SideFileDestinations = old.SideFileDestinations }),
+            "bounds" => With(x with { Range = old.Range }),
+            "empty" => With(x with { Observation = old.Observation }),
+            "cached" => cached ?? new(1, valid.PolicyRequest, old),
+            "throw" => throw new InvalidOperationException(),
+            "null" => null,
+            _ => s
+        };
+        entered.SetResult();
+        return gate.Task;
+    };
+    var task = c.StartAsync(valid, ct.Token);
+    if (during) f.ReleaseBackup(Receipt(valid, FirstSlotReceiptPhase.Backup));
+    if (fault != "throw") await entered.Task;
+    if (fault == "cancel") ct.Cancel();
+    if (fault == "dispose") c.Dispose();
+    if (fault == "aba") { session.ChangeSelection(); session.ChangeSelection(); }
+    if (fault == "invalid") session.Invalidate();
+    gate.SetResult(pending);
+    var result = await task;
+    var expected = fault is "cancel" or "dispose" ? FirstSlotTransactionState.CanceledBeforeCommit : FirstSlotTransactionState.Rejected;
+    Check(result.State == expected && (f.Backups,f.Commits) == (during ? 1 : 0,0), $"guard-{during}-{fault}");
+    using var retry = new FirstSlotTransactionCoordinator(f, session);
+    Check((await retry.StartAsync(valid)).State == FirstSlotTransactionState.Rejected, $"consumed-{during}-{fault}");
+}
+{
+    var f = new ControlledAdapter();
+    using var c = New(f);
+    using var other = new FirstSlotTransactionCoordinator(f, session);
+    transform = async s => {
+        var nested = await Task.Run(() => other.StartAsync(MakePlan()));
+        Check(nested.State == FirstSlotTransactionState.Rejected, "source-reentry");
+        return s;
+    };
+    Check((await c.StartAsync(valid)).State == FirstSlotTransactionState.Committed && reads == 2 && (f.Backups,f.Commits) == (1,1), "two-independent-reads");
+}
+var ordinary = valid;
+overwrite = true;
+foreach (var fault in new[] { "wrong-id", "missing-id", "wrong-content", "wrong-manifest", "missing-original" })
+{
+    var f = new ControlledAdapter();
+    using var c = New(f);
+    f.CommitResult = p => {
+        var good = Receipt(p, FirstSlotReceiptPhase.Commit);
+        return fault switch {
+            "wrong-id" => good with { BackupId = Guid.NewGuid() },
+            "missing-id" => good with { BackupId = Guid.Empty },
+            "wrong-content" => good with { Original = good.Original! with { ContentDigest = "different" } },
+            "wrong-manifest" => good with { Original = good.Original! with { SideManifestDigest = "different" } },
+            _ => good with { Original = null }
+        };
+    };
+    Check((await c.StartAsync(valid)).State == FirstSlotTransactionState.CommitOutcomeUnknown,
+        "commit-receipt-unknown-" + fault);
+    using var retry = new FirstSlotTransactionCoordinator(f, session);
+    Check((await c.StartAsync(valid)).State == FirstSlotTransactionState.Rejected &&
+        (await retry.StartAsync(valid)).State == FirstSlotTransactionState.Rejected &&
+        (reads, f.Backups, f.Commits) == (2, 1, 1), "commit-receipt-no-replay-" + fault);
+}
+
+// 读取方只从内存中的原件和备份字节取证，不使用适配器自报的摘要。
+foreach (bool corrupt in new[] { false, true })
+{
+    byte[] live = { 1, 2, 3 };
+    (Guid Id, byte[] Bytes)? saved = null;
+    P.Snapshot Digest(byte[] bytes) => new(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), "manifest");
+    currentId = Guid.NewGuid();
+    reads = 0;
+    int proofReads = 0;
+    FirstSlotCurrent Observe(object nonce)
+    {
+        var binding = new P.Binding(currentId, session.Selection, nonce);
+        var x = Facts("ctx", currentId, binding: binding);
+        var observation = x.Observation! with { Original = Digest(live) };
+        if (saved is { } copy)
+        {
+            proofReads++;
+            x = x with { Backup = new(0, new("memory-read", "ctx", P.EvidencePurpose.FirstSlotBackup, binding),
+                copy.Id, Digest(copy.Bytes)) };
+        }
+        return new(1, new(P.Operation.CreateModCampaign, 0, "ctx", currentId, 0, observation.Path, binding, SelectedDifficulty: 2),
+            x with { Observation = observation });
+    }
+    session = FirstSlotSession.Simulate(nonce => {
+        reads++;
+        return Task.FromResult<FirstSlotCurrent?>(Observe(nonce));
+    });
+    var confirmation = Observe(new());
+    var plan = MakePlan(id: currentId, policy: confirmation.Request, facts: confirmation.Facts);
+    var f = new ControlledAdapter();
+    f.BackupResult = p => {
+        var bytes = live.ToArray();
+        if (corrupt) bytes[0] ^= 1;
+        saved = (f.BackupId, bytes);
+        return f.MakeReceipt(p, FirstSlotReceiptPhase.Backup);
+    };
+    using var c = new FirstSlotTransactionCoordinator(f, session);
+    var result = await c.StartAsync(plan);
+    Check(result.State == (corrupt ? FirstSlotTransactionState.Rejected : FirstSlotTransactionState.Committed) &&
+        (reads, proofReads, f.Backups, f.Commits) == (2, 1, 1, corrupt ? 0 : 1), "memory-backup-corrupt-" + corrupt);
+}
+{
+    using var c = New(new());
+    var i = valid.Intent!;
+    var r = valid.PolicyRequest;
+    var x = valid.Facts;
+    void Build(P.OverwriteIntent? confirmation, P.Facts? data = null) =>
+        _ = new FirstSlotOperationPlan(currentId, valid.ModeId, 1, "ctx", 0, r, data ?? x, confirmation);
+    foreach (var d in new int?[] { null, -1, 5 })
+        Reject(() => MakePlan(id: currentId, policy: r with { SelectedDifficulty = d }, facts: x), $"overwrite-invalid-difficulty-{d}");
+    Check(!P.Validate(r with { SelectedDifficulty = 3 }, x, false, i).Allow, "confirmation-difficulty");
+    Reject(() => Build(null), "overwrite-no-confirmation");
+    Reject(() => Build(i with { UiSlot = 2 }), "confirmation-ui");
+    Reject(() => Build(i with { Evidence = i.Evidence with { SourceId = " " } }), "confirmation-no-source");
+    Reject(() => Build(i with { Original = new("changed", "manifest") }), "confirmation-content");
+    Reject(() => Build(i with { Original = new("content", "changed") }), "confirmation-manifest");
+    foreach (var wrong in new[]{r with { OperationId = Guid.NewGuid() }, r with { NativeSlot = 1 },
+        r with { ContextId = "other" }, r with { Binding = new(currentId, new(), new()) }})
+        Reject(() => Build(i with { Request = wrong }), "confirmation-request-mismatch");
+    Reject(() => Build(i, x with { Observation = x.Observation! with { State = P.SlotState.VerifiedEmpty } }), "overwrite-empty");
+    Reject(() => Build(i, x with { Backup = new(0, new("old", "ctx", P.EvidencePurpose.FirstSlotBackup, r.Binding), Guid.NewGuid(), i.Original) }), "plan-premature-proof");
+    Check(!P.Validate(ordinary.PolicyRequest, ordinary.Facts, false, i).Allow, "ordinary-no-intent");
+    Check(!P.Validate(r, x, false).Allow, "policy-overwrite-no-intent");
+}
+foreach (var fault in new[]{"success", "unknown", "old-receipt", "receipt-content", "receipt-side", "before-content", "before-side",
+    "commit-content", "commit-side", "proof-id", "proof-content", "proof-side", "proof-source", "proof-binding", "no-proof"})
+{
+    var f = new ControlledAdapter { CommitThrow = fault == "unknown" };
+    using var c = New(f);
+    var original = valid.Intent!.Original;
+    var changed = fault.EndsWith("side") ? original with { SideManifestDigest = "other" } : original with { ContentDigest = "other" };
+    f.BackupResult = p => {
+        var receipt = Receipt(p, FirstSlotReceiptPhase.Backup);
+        return fault switch {
+            "old-receipt" => receipt with { BackupId = Guid.NewGuid() },
+            "receipt-content" or "receipt-side" => receipt with { Original = changed },
+            _ => receipt };
+    };
+    transform = s => {
+        var x = s.Facts;
+        if (fault.StartsWith(reads == 1 ? "before-" : "commit-"))
+            x = x with { Observation = x.Observation! with { Original = changed } };
+        if (x.Backup is { } b)
+            x = x with { Backup = fault switch {
+                "proof-id" => b with { BackupId = Guid.NewGuid() },
+                "proof-content" or "proof-side" => b with { Original = changed },
+                "proof-source" => b with { Evidence = b.Evidence with { SourceId = " " } },
+                "proof-binding" => b with { Evidence = b.Evidence with { Binding = valid.PolicyRequest.Binding } },
+                "no-proof" => null, _ => b } };
+        return Task.FromResult<FirstSlotCurrent?>(s with { Facts = x });
+    };
+    var result = await c.StartAsync(valid);
+    var expected = fault switch {
+        "success" => FirstSlotTransactionState.Committed,
+        "unknown" => FirstSlotTransactionState.CommitOutcomeUnknown,
+        "old-receipt" or "receipt-content" or "receipt-side" => FirstSlotTransactionState.BackupFailed,
+        _ => FirstSlotTransactionState.Rejected };
+    Check(result.State == expected && f.Backups == (fault.StartsWith("before-") ? 0 : 1) &&
+        f.Commits == (fault is "success" or "unknown" ? 1 : 0), "overwrite-" + fault);
+    using var retry = new FirstSlotTransactionCoordinator(f, session);
+    Check((await retry.StartAsync(valid)).State == FirstSlotTransactionState.Rejected, "overwrite-replay-" + fault);
+}
+var unavailable = new FirstSlotTransactionCoordinator();
+Check((await unavailable.StartAsync(valid)).State == FirstSlotTransactionState.Rejected, "default-unavailable-adapter-fails-closed");
+unavailable.Dispose();
+Console.WriteLine("PASS " + tests.Count);
+foreach (var name in tests) Console.WriteLine("PASS " + name);
+
+FirstSlotOperationPlan MakePlan(string? mode = null, int ui = 1, int slot = 0, string context = "ctx", FirstSlotWritePolicy.Facts? facts = null, FirstSlotWritePolicy.Operation operation = FirstSlotWritePolicy.Operation.CreateModCampaign, FirstSlotWritePolicy.Request? policy = null, bool nullPolicy = false, bool nullFacts = false, Guid? id = null)
+{
+    var operationId = id ?? Guid.NewGuid();
+    if (!nullFacts) facts ??= Facts(context, operationId);
+    if (!nullPolicy) policy ??= new(operation, slot, context, operationId, 0, overwrite ? P.CreationPath.IndependentFiveIslandOverwrite : P.CreationPath.Ordinary, facts?.Mapping?.Evidence.Binding, SelectedDifficulty: 2);
+    P.OverwriteIntent? intent = overwrite ? new(policy!, 1, facts!.Observation!.Original,
+        new("confirmed", context, P.EvidencePurpose.OverwriteConfirmation, policy!.Binding)) : null;
+    return new(operationId, mode ?? FirstSlotOperationPlan.RequiredModeId, ui, context, slot, policy, facts, intent);
+}
+P.Facts Facts(string context, Guid id, bool wrongPurpose = false, bool emptySource = false, P.Binding? binding = null)
+{
+    binding ??= new(id, session.Selection, new());
+    P.EvidenceReference Evidence(P.EvidencePurpose purpose) => new(emptySource ? " " : "fixture", context, purpose, binding);
+    return new(new(1, 0, Evidence(wrongPurpose ? default : P.EvidencePurpose.SlotMapping)),
+        null,
+        new(Evidence(P.EvidencePurpose.PreserveOtherSlots)),
+        new(0, Evidence(P.EvidencePurpose.FirstSlotSideFiles)),
+        new(id, 0, 3, Evidence(P.EvidencePurpose.NativeSlotRange), true),
+        new(id, 0, overwrite ? P.SlotState.Occupied : P.SlotState.VerifiedEmpty, 0,
+            overwrite ? P.CreationPath.IndependentFiveIslandOverwrite : P.CreationPath.Ordinary,
+            Evidence(overwrite ? P.EvidencePurpose.OccupiedSlot : P.EvidencePurpose.EmptySlot), true,
+            new(overwrite ? "content" : "empty", "manifest")));
+}
+FirstSlotAdapterReceipt Receipt(FirstSlotOperationPlan p, FirstSlotReceiptPhase phase, bool success = true) => backupSource.MakeReceipt(p, phase) with { Success = success };
+static FirstSlotAdapterReceipt Mutate(FirstSlotAdapterReceipt r, string f) => f switch { "opId" => r with { OperationId = Guid.NewGuid() }, "context" => r with { ContextId = "other" }, "nativeSlot" => r with { NativeSlot = 77 }, _ => r with { Phase = r.Phase == FirstSlotReceiptPhase.Backup ? FirstSlotReceiptPhase.Commit : FirstSlotReceiptPhase.Backup } };
+
+}
+sealed class ControlledAdapter : IFirstSlotSaveAdapter
+{
+    private readonly TaskCompletionSource<FirstSlotAdapterReceipt> backup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<FirstSlotAdapterReceipt> commit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public bool HoldBackup, HoldCommit, BackupThrow, CommitThrow;
+    public int Backups, Commits;
+    public FirstSlotOperationPlan? PendingPlan;
+    public Func<FirstSlotOperationPlan, FirstSlotAdapterReceipt>? BackupResult, CommitResult;
+    public Action<FirstSlotOperationPlan>? BackupCallback;
+    public readonly TaskCompletionSource BackupEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource CommitEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Func<FirstSlotOperationPlan,Task<FirstSlotAdapterReceipt>>? B, C;
+    public Guid BackupId, BackupOperation;
+    public Task<FirstSlotAdapterReceipt> PrepareBackupAsync(FirstSlotOperationPlan p, Guid backupId)
+    {
+        BackupId = backupId;
+        BackupOperation = p.OperationId;
+        Interlocked.Increment(ref Backups);
+        PendingPlan = p;
+        BackupEntered.TrySetResult();
+        BackupCallback?.Invoke(p);
+        if (B != null) return B(p);
+        if (BackupThrow) throw new InvalidOperationException();
+        if (BackupResult is not null) return Task.FromResult(BackupResult(p));
+        return HoldBackup ? backup.Task : Task.FromResult(MakeReceipt(p, FirstSlotReceiptPhase.Backup));
+    }
+    public Task<FirstSlotAdapterReceipt> CommitAsync(FirstSlotOperationPlan p, Guid backupId)
+    {
+        Interlocked.Increment(ref Commits); CommitEntered.TrySetResult();
+        if (backupId == Guid.Empty || backupId != BackupId || p.OperationId != BackupOperation)
+            throw new InvalidOperationException("Commit did not reference the prepared backup.");
+        if (C != null) return C(p);
+        if (CommitThrow) throw new InvalidOperationException();
+        if (CommitResult is not null) return Task.FromResult(CommitResult(p));
+        return HoldCommit ? commit.Task : Task.FromResult(MakeReceipt(p, FirstSlotReceiptPhase.Commit));
+    }
+    public FirstSlotAdapterReceipt MakeReceipt(FirstSlotOperationPlan p, FirstSlotReceiptPhase phase) => new(p.OperationId, p.ContextId, p.NativeSlot, phase, true, "TEMP synthetic receipt", p.PolicyRequest.Binding, BackupId, p.Facts.Observation!.Original);
+    public void ReleaseBackup(FirstSlotAdapterReceipt r) => backup.TrySetResult(r);
+    public void ReleaseCommit(FirstSlotAdapterReceipt r) => commit.TrySetResult(r);
+}

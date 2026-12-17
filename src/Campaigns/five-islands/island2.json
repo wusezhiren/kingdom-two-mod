@@ -1,0 +1,16 @@
+{
+  "sites": [
+    {"item":"core.camp", "count":3},
+    {"item":"core.merchant"},
+    {"item":"core.chest", "diamonds":3},
+    {"item":"extras.gebel"},
+    {"item":"extras.cat-cart", "marker":8},
+    {"item":"core.lizard", "marker":16},
+    {"item":"extras.hephaestus"},
+    {"item":"core.ballista", "marker":2},
+    {"item":"core.builder", "marker":1},
+    {"item":"extras.potion-house"},
+    {"id":"technology", "choices":["core.stone", "core.iron"]},
+    {"item":"core.portal", "pairs":1}
+  ]
+}

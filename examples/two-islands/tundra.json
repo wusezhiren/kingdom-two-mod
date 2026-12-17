@@ -1,0 +1,7 @@
+{
+  "sites": [
+    {"item":"core.camp"},
+    {"item":"aurora.elk", "marker":32},
+    {"item":"aurora.prism"}
+  ]
+}

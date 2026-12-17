@@ -1,0 +1,11 @@
+{
+  "start": 1,
+  "requires": [[], [], [], [1,2,3], [4]],
+  "visits": [
+    {"percent":120},
+    {"percent":135, "facility":"core.stone"},
+    {"percent":150, "mixed":true},
+    {"percent":165, "mixed":true, "facility":"core.iron"},
+    {"percent":180, "mixed":true}
+  ]
+}

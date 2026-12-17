@@ -1,0 +1,290 @@
+using Target = KingdomThreeIslands.Presenters.FiveIslandEntryFlow.Target;
+using KingdomThreeIslands.Presenters;
+using Page = KingdomThreeIslands.Presenters.FiveIslandEntryPage;
+
+static class EntryTests
+{
+    private static void TestLauncher()
+    {
+        var flow = new FiveIslandEntryFlow();
+        void Expect(bool visible, bool choosing = false, int difficulty = 2)
+        {
+            if (flow.LauncherVisible != visible || flow.Choosing != choosing || flow.Difficulty != difficulty ||
+                (choosing ? flow.CurrentChoice?.Difficulty != difficulty : flow.CurrentChoice != null) ||
+                flow.Page != Page.Closed || flow.Session != null)
+                throw new Exception($"Launcher: expected visible={visible}, choosing={choosing}, difficulty={difficulty}");
+        }
+        void Keys(bool alpha5 = false, bool keypad5 = false, bool lower = false, bool higher = false) =>
+            flow.HandleLauncherKeys(alpha5, keypad5, lower, higher);
+
+        var probe = typeof(KingdomThreeIslands.Patches.CampaignProbePatches);
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        var switched = probe.GetMethod("AfterSwitch", flags)!;
+        void Refresh() => flow.SetHome(42, 7, true, true, KingdomThreeIslands.Patches.CampaignProbePatches.SelectionRevision);
+        Refresh();
+        foreach (var create in new[] { false, true })
+        {
+            Keys(alpha5: true);
+            Keys(higher: true);
+            var original = flow.CurrentChoice;
+            Refresh();
+            Expect(true, true, 3);
+            if (flow.CurrentChoice != original) throw new Exception("Stable frame invalidated choice");
+            if (create) probe.GetMethod("AfterCreate", flags)!.Invoke(null, new object[] { 0, 0, new CampaignSaveData(), new GlobalSaveData() });
+            else
+            {
+                switched.Invoke(null, new object[] { 1 });
+                switched.Invoke(null, new object[] { 0 });
+            }
+            Refresh();
+            Expect(true);
+            Keys(alpha5: true);
+            Keys(higher: true);
+            if (flow.CurrentChoice == original) throw new Exception("Old choice reused after switch");
+            Keys(alpha5: true);
+        }
+        Console.WriteLine("Launcher selection cleared on switch-back and campaign creation");
+        var preview = new FiveIslandPreviewLifetime();
+        foreach (var page in new[] { Page.Entry, Page.Confirm, Page.Preview })
+        {
+            for (int step = 0; step < (int)page; step++) preview.Refresh(42, 0, 77, true, false);
+            if (preview.Flow.Page != page) throw new Exception("Preview setup");
+            switched.Invoke(null, new object[] { 1 });
+            switched.Invoke(null, new object[] { 0 });
+            preview.Refresh(42, 0, 77, true, false);
+            if (preview.Flow.Page != Page.Closed || preview.Flow.Session != null || preview.Attached ||
+                HarmonyLib.Harmony.Hooks.Count != 0) throw new Exception("Preview survived switch-back");
+        }
+        Console.WriteLine("Preview switch-back canceled all three pages, including simultaneous F8");
+        flow.SetHome(42, 7, true, true);
+        Keys(lower: true);
+        Expect(true);
+        Keys(alpha5: true);
+        Expect(true, true);
+        foreach (var d in new[] { 1, 0, 0 })
+        {
+            flow.SetHome(42, 7, true, true);
+            Keys(lower: true);
+            Expect(true, true, d);
+        }
+        Keys(keypad5: true);
+        Expect(true);
+        Keys(keypad5: true);
+        Expect(true, true);
+        foreach (var d in new[] { 3, 4, 4 })
+        {
+            Keys(higher: true);
+            Expect(true, true, d);
+        }
+        Keys(alpha5: true);
+        Expect(true);
+        foreach (var (selector, panel, visible, hotkeys) in new[] {
+            (43, 7, true, true), (42, 8, true, true), (42, 7, false, true),
+            (0, 7, true, true), (42, 0, true, true), (42, 7, true, false) })
+        {
+            flow.SetHome(42, 7, true, true);
+            Keys(alpha5: true);
+            Keys(higher: true);
+            Expect(true, true, 3);
+            flow.SetHome(selector, panel, visible, hotkeys);
+            var shown = visible && selector != 0 && panel != 0;
+            Expect(shown);
+            if (flow.LauncherKeysEnabled != (shown && hotkeys)) throw new Exception("Launcher polling gate");
+            if (shown && hotkeys) continue;
+            Keys(alpha5: true);
+            Expect(shown);
+            Keys(keypad5: true);
+            Keys(lower: true);
+            Expect(shown);
+        }
+        Console.WriteLine("Launcher keys: both 5s, reset, bounds, identity changes, hidden and display-only passed");
+    }
+
+    private static void TestHover()
+    {
+        var flow = new FiveIslandEntryFlow();
+        long now = 0;
+        void Sample(int x, int y, int elapsed = 0, Target expected = Target.None)
+        {
+            var actual = flow.Hover(1600, 900, x, y, now += elapsed);
+            if (actual != expected || flow.Page != Page.Closed || flow.Session != null || flow.LauncherKeysEnabled)
+                throw new Exception($"Hover at {x},{y}: {actual}, expected {expected}");
+        }
+        void Open()
+        {
+            Sample(100, 100);
+            Sample(1476, 55);
+            Sample(1476, 55, 350);
+            if (flow.Progress != .5f) throw new Exception("Hover progress");
+            flow.SetHome(42, 7, true, false);
+            Sample(1476, 55, 349);
+            Sample(1476, 55, 1, Target.Open);
+            Sample(1476, 55, 2000);
+            if (!flow.Choosing || flow.Difficulty != 2) throw new Exception("Hover default");
+        }
+        flow.SetHome(42, 7, true, false);
+        Sample(1476, 55);
+        Sample(1477, 56, 2000);
+        Sample(100, 100);
+        Sample(1476, 55);
+        Sample(1476, 55, 650);
+        Sample(100, 100);
+        if (flow.Progress != 0) throw new Exception("Hover leave");
+        Open();
+        var normal = flow.CurrentChoice;
+        for (int i = 0; i < 5; i++)
+        {
+            int x = 1279 + 64 * i;
+            Sample(x, 119);
+            Sample(x, 119, 700, Target.Peace + i);
+            Sample(x, 119, 1500);
+            if (!flow.Choosing || flow.Difficulty != i || flow.CurrentChoice?.Difficulty != i ||
+                flow.CurrentChoice == normal) throw new Exception("Hover difficulty or stale choice");
+        }
+        Sample(1450, 178);
+        Sample(1450, 178, 2000);
+        if (flow.Pending != Target.None || flow.Difficulty != 4) throw new Exception("Disabled start");
+        Sample(1291, 178);
+        Sample(1291, 178, 700, Target.Back);
+        Sample(1291, 178, 1500);
+        foreach (var (selector, panel, visible) in new[] { (43,7,true), (42,8,true), (42,0,true), (42,7,false) })
+        {
+            if (flow.Choosing || flow.Difficulty != 2) throw new Exception("Hover return");
+            Open();
+            Sample(1279, 119);
+            Sample(1279, 119, 650);
+            flow.SetHome(selector, panel, visible, false);
+            if (flow.Choosing || flow.Pending != Target.None || flow.Progress != 0) throw new Exception("Hover reset");
+            flow.SetHome(42, 7, true, false);
+            Sample(1476, 55);
+            Sample(1476, 55, 2000);
+        }
+        Console.WriteLine("T06d-2 hover: initial blocked, 350ms=50%, 699/700ms open normal, 0..4 once, start inert, back and context resets passed");
+    }
+
+    public static void Run()
+    {
+        TestHover();
+        TestLauncher();
+        var preview = new FiveIslandPreviewLifetime();
+        var flow = preview.Flow;
+        void Expect(Page page)
+        {
+            if (flow.Page != page || (flow.Session != null) != (page == Page.Preview) ||
+                flow.IsCurrent(null)) throw new Exception($"T06 expected {page}, got {flow.Page}");
+        }
+        void AdvanceTo(Page target)
+        {
+            Expect(Page.Closed);
+            foreach (var page in new[] { Page.Entry, Page.Confirm, Page.Preview })
+            {
+                preview.Refresh(42, 0, 77, true, false);
+                Expect(page);
+                if (page == target) return;
+            }
+        }
+
+        preview.Refresh(0, 0, 77, true, false);
+        Expect(Page.Closed);
+        preview.Refresh(42, 0, 77, true, true);
+        Expect(Page.Closed);
+        foreach (var page in new[] { Page.Entry, Page.Confirm, Page.Preview })
+        foreach (var exit in new Action[] {
+            () => preview.Refresh(42, 0, 77, false, true),
+            () => preview.Refresh(42, 0, 77, true, true),
+            () => preview.Refresh(0, 0, 77, false, false),
+            () => preview.Refresh(43, 0, 77, true, false),
+            () => preview.Refresh(42, 1, 77, false, false),
+            () => preview.Refresh(42, 0, 78, true, false),
+            () => preview.Refresh(42, 0, 0, false, false),
+            preview.LoseFocus,
+            preview.Stop
+        })
+        {
+            AdvanceTo(page);
+            var old = flow.Session;
+            if (page == Page.Preview)
+            {
+                if (old is not { IslandCount: 5, UiSlot: 1, PanelSlot: 0, PersistMappingVerified: false })
+                    throw new Exception("T06 preview metadata");
+                preview.Refresh(42, 0, 77, true, false);
+                Expect(Page.Preview);
+                if (!flow.IsCurrent(old) || flow.IsCurrent(new FiveIslandPreviewSession()))
+                    throw new Exception("T06 repeated F8 or foreign identity");
+            }
+            exit();
+            Expect(Page.Closed);
+            if (preview.Attached || HarmonyLib.Harmony.Hooks.Count != 0) throw new Exception("T06 leaked hooks");
+            if (flow.IsCurrent(old)) throw new Exception("T06 stale identity after exit");
+            AdvanceTo(Page.Preview);
+            if (ReferenceEquals(old, flow.Session) || flow.IsCurrent(old) || !flow.IsCurrent(flow.Session))
+                throw new Exception("T06 stale identity on re-entry");
+            preview.Stop();
+        }
+        foreach (var signal in new[] { "MoveScreenVertical", "CloseBiomeSelect", "ShowBiomeSelect", "ShowSkinSelect", "ResetVariables", "OnDestroy" })
+        {
+            AdvanceTo(Page.Preview);
+            var prior = flow.Session;
+            var notify = HarmonyLib.Harmony.Hooks[signal];
+            notify(new BiomeSelect(43));
+            if (preview.TransitionObserved) throw new Exception("Foreign transition");
+            Expect(Page.Preview);
+            notify(new BiomeSelect(42));
+            notify(new BiomeSelect(42));
+            Expect(Page.Closed);
+            if (!preview.TransitionObserved) throw new Exception("Missing transition");
+            preview.Refresh(42, 0, 77, true, false);
+            if (preview.TransitionObserved) throw new Exception("Stale transition");
+            Expect(Page.Closed);
+            AdvanceTo(Page.Preview);
+            if (flow.IsCurrent(prior)) throw new Exception("T06 ABA");
+            preview.Stop();
+            preview.Stop();
+            notify(new BiomeSelect(42));
+            Expect(Page.Closed);
+        }
+        AdvanceTo(Page.Preview);
+        HarmonyLib.Harmony.Hooks["MoveScreenVertical"](new BiomeSelect(42));
+        preview.Stop();
+        if (preview.CloseReason != "native transition" || preview.Attached)
+            throw new Exception("Immediate stop lost native transition");
+        AdvanceTo(Page.Preview);
+        preview.Refresh(42, 0, 77, false, true);
+        if (preview.CloseReason != "cancel") throw new Exception("Cancel attribution");
+        AdvanceTo(Page.Preview);
+        preview.Refresh(42, 0, 0, false, false);
+        if (preview.CloseReason != "context change") throw new Exception("Polling attribution");
+        preview.Stop();
+        if (preview.CloseReason != "stop") throw new Exception("Stale close reason");
+        foreach (var reason in new[] { "cancel", "context change", "native transition" })
+        {
+            AdvanceTo(Page.Preview);
+            if (reason == "native transition") HarmonyLib.Harmony.Hooks["MoveScreenVertical"](new BiomeSelect(42));
+            HarmonyLib.Harmony.UnpatchFailures = 2;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    if (attempt == 0 && reason != "native transition")
+                        preview.Refresh(42, 0, reason == "cancel" ? 77 : 0, false, reason == "cancel");
+                    else preview.Stop();
+                    throw new Exception("Expected detach failure");
+                }
+                catch (InvalidOperationException) { }
+                if (preview.CloseReason != reason || !preview.Attached || flow.Session != null)
+                    throw new Exception("Pending detach lost cause or retained session");
+            }
+            preview.Stop();
+            if (preview.CloseReason != reason || preview.Attached) throw new Exception("Retry lost close reason");
+            preview.Stop();
+            if (preview.CloseReason != "stop") throw new Exception("Retry leaked close reason");
+        }
+        HarmonyLib.Harmony.Fail = true;
+        try { preview.Refresh(42, 0, 77, true, false); throw new Exception("expected install failure"); }
+        catch (InvalidOperationException) { }
+        finally { HarmonyLib.Harmony.Fail = false; }
+        Expect(Page.Closed);
+        if (preview.Attached || HarmonyLib.Harmony.Hooks.Count != 0) throw new Exception("T06 rollback");
+        Console.WriteLine("T06 entry transitions and session identity passed");
+    }
+}

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "id": "example.aurora",
+  "packs": ["core", "aurora"],
+  "rules": "rules",
+  "islands": ["harbor", "tundra"]
+}

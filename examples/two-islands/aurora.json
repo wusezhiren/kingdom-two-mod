@@ -1,0 +1,7 @@
+{
+  "items": [
+    {"id":"elk", "kind":"mount", "key":"AuroraElk", "label":"极光鹿", "width":2},
+    {"id":"prism", "kind":"artifact", "label":"折光镜", "width":3},
+    {"id":"beacon", "kind":"signal", "label":"信标", "width":2}
+  ]
+}

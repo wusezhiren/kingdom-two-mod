@@ -1,0 +1,27 @@
+# 存档与验收
+
+[索引](README.md) · [存档约束](../../AGENTS.md) · [实施看板](../../IMPLEMENTATION_TASKS.md) · [存档读回](../../src/Models/FiveIslandNativeProgress.cs)
+
+1. 只能覆盖 UI 第一槽。自然选档映射、身份连续性、备份、写入守卫和失败恢复必须先验证。不得创建、替换、删除、隐藏或改变后槽，也不改全局格式、路径和原版默认选项。未知身份、回菜单和切场景应停止五岛行为。当前正式写入禁用。
+2. 快照关联模式、运行 ID、槽、种子、难度和内容版本。进度包括当前岛、首访次序、科技、收集、时间、灯塔、奖励、清洞和结算。真实世界还需保存实际点位、对象组件、装备、玩家与任务状态；读档时禁止按新清单刷新旧世界。
+3. 离线运行 `tests/slot-trace/verify.ps1`、`tests/first-slot-file-backup/Regression.csproj`、`tests/five-island-resume/Resume.csproj`。修改布局核对两条路线和极值种子；增加 DLC 核对重复键、未知引用、模板不可用、旧配置读回和双人交互。
+4. 原生分级：Steam 菜单试航 `D8246291`；隔离副本 `2265D234` 两路线五档共 100 次记录头停靠；[原版衰败](decay.md)为隔离数据；[停用副本](adapters.md) `8EA00690` 读回合成组件，`92FD9F90` 读回原版商人生成器和宝箱组件。`HeadersOnly`、`WorldData` 分别只表示头和有载荷。必须加载可操作场景、交互、保存、退出、重启续玩、返航才能通过世界验收。
+5. 真实功能先验证一岛生成和加载，再扩到五岛、双人及终局。退出后核对原插件与配置、十槽内容和可见性、共享字段及原版战役/挑战/DLC 行为；不得输出存档内容。只有整体哈希不足以证明隔离。
+
+## 选档窗口连续性
+
+从 `074B0C2E` 起，`ReadSlotMenu` 同时输出 `selectionRevision` 和 `panelBatch`。同一批次内才合并完整可见的标签；菜单实例改变或任何 `SaveDataPanel.Setup` 都分批，读取中途变化则整帧作废。新版审计不接受缺批次的旧日志。离线通过不证明原版自然列表已经实测；副本窗口仍单独检查。
+
+## 原版文件名与关卡观测
+
+`-p:IslandSceneDrill=true -p:AutoSceneDrill=true -p:LevelObservation=true` 在菜单调用 [IslandFileTable](../../src/Adapters/IslandFileTable.cs)，只读原版已填充的 `fileProps`。核对版本、共享名和普通战役 `GetFilePropsForLand(slot, land, 0)`；槽号 0–9、岛号 0–10 正反序都须精确符合 `island-v35-c{slot}-l{land}`，表实例、版本和数量稳定。11 是文件表范围。副本写入测试在准备和提交时均须通过此检查。不能凭文件名推断 UI 映射或保存请求身份。
+
+[专用观测](../../src/Patches/LevelObservation.cs) 增加 7 个 Postfix，默认关闭保存诊断时总数为 16。事件只记录回调返回顺序和地形观测；`save-trigger`、`island-save-first-range` 都不表示落盘成功。活动关卡尚需验证新建、恢复、退回和切槽的时序。
+
+## 跨进程隔离读回
+
+`-p:IslandSceneDrill=true -p:BlockRestoreDrillOnly=true` 下，[BlockRestoreFixture](../../tests/island-scene-drill/BlockRestoreFixture.cs) 先构造独立十槽数据，每条路线始终用同一个战役。每次压缩前后校验首项替换边界、全部已访岛的原生对象与组件、菜单投影和 `WorldData`。每岛开箱只拾取编号 1，五岛共余 14 颗。
+
+[WorldTransfer](../../tests/island-scene-drill/WorldTransfer.cs) 仅在临时证据目录有新鲜 `world-transfer.txt` 时启用。第一进程用 `W <轮次N格式>` 以 `CreateNew` 导出第二条路线的合成数据；正常退出并完成审计后，由外部固定导出文件 SHA-256，第二进程用 `R <原轮次N格式> <大写SHA256>` 读回。两个进程使用同一专用 DLL，启动器须清理自己创建的指令文件。拒绝相同 PID、轮次或摘要错误、超限数据和不符的进度身份。不能将正式文件作为测试输入。
+
+Steam `5404EA95`：`round-975f5662a704471e8142164ea3271b8a` → `round-00bbd00ce94649a3909dd7c80f47b994`。重启后按 `5→3→4→2→1` 重建 17 个停用主对象，拾取余下 14 颗，校验石、铁、五岛目标和终局进度读回。购买、清洞与结算由夹具给出，并未触发游戏支付或通关流程。十槽和共享字段审计通过；自然列表可见性待验。

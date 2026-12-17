@@ -1,0 +1,21 @@
+{
+  "items": [
+    {"id":"camp", "kind":"building", "label":"难民营", "width":3},
+    {"id":"merchant", "kind":"building", "label":"商人", "width":2},
+    {"id":"chest", "kind":"reward", "label":"宝石箱", "width":1},
+    {"id":"portal", "kind":"portal", "label":"门", "width":3},
+    {"id":"stone", "kind":"tech", "label":"石器", "width":3},
+    {"id":"iron", "kind":"tech", "label":"铁器", "width":3},
+    {"id":"archer", "kind":"statue", "label":"弓箭手雕像", "width":2},
+    {"id":"builder", "kind":"statue", "label":"工匠雕像", "width":2},
+    {"id":"farmer", "kind":"statue", "label":"农民雕像", "width":2},
+    {"id":"knight", "kind":"statue", "label":"骑士雕像", "width":2},
+    {"id":"stable", "kind":"hermit", "label":"马厩贤者", "width":2},
+    {"id":"ballista", "kind":"hermit", "label":"弩车贤者", "width":2},
+    {"id":"baker", "kind":"hermit", "label":"面包师", "width":2},
+    {"id":"knight-hermit", "kind":"hermit", "label":"骑士贤者", "width":2},
+    {"id":"horn", "kind":"hermit", "label":"号角贤者", "width":2},
+    {"id":"griffin", "kind":"mount", "key":"P1Griffin", "label":"狮鹫", "width":2},
+    {"id":"lizard", "kind":"mount", "key":"Lizard", "label":"火蜥蜴", "width":2}
+  ]
+}

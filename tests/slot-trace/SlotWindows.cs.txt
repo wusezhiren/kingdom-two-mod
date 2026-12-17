@@ -1,0 +1,238 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+// 只对比本轮采样的索引。没有心跳的间隙不能证明菜单一直打开，也不能证明画面渲染。
+internal static class SlotWindows
+{
+    private const string Beat = "Phase 0 observer heartbeat: activeScene=\"main\" (loaded=True); ";
+    private const string Active = "UI.SaveSlotsMenu found=1, inspected=1, activeAndEnabled=1, readFailures=0 [scene=";
+    private const string Panels = "; activeAndEnabled=True; selectionRevision=";
+    private const string Labels = "; slot label candidates under visibility checks=";
+    private const string End = "; Not rendering or persistence proof; UI slot mapping unverified; occupancy=unknown; topPage=unknown; writeAllowed=false.].";
+    private static readonly Regex Fields = new(
+        @"\A(?<rows>[^;]+); panelsTotal=10; panelsInspected=10/10; truncated=False; visibilityPassedIndices=\[(?<full>[0-9,]*)\]; " +
+        @"visibilityNotPassed=\[(?<other>[0-9,]*)\]; nullPanelIndices=\[\]; unknownIndices=\[\]; readFailedIndices=\[\]; clippedIndices=\[(?<cut>[0-9,]*)\]\z",
+        RegexOptions.NonBacktracking);
+
+    internal sealed record Frame(int Line, long Revision, long Batch, int[] Full, int[] Clipped);
+
+    private static Frame? Parse(string line, int number)
+    {
+        if (!line.StartsWith(Beat, StringComparison.Ordinal) || !line.Contains("program=RunningGame;") ||
+            !line.Contains("menuMode=active component candidate;") || !line.Contains("saveSlotsMenu=visible-by-canvas-group;") ||
+            !line.EndsWith(End, StringComparison.Ordinal)) return null;
+        int begin = line.IndexOf(Active, StringComparison.Ordinal);
+        int start = line.IndexOf(Panels, StringComparison.Ordinal);
+        if (begin < 0 || start <= begin || start != line.LastIndexOf(Panels, StringComparison.Ordinal)) return null;
+        return ParsePanels(line[..^2], start + Panels.Length, number);
+    }
+
+    private static Frame? ParsePanels(string line, int start, int number)
+    {
+        if (!line.EndsWith(End[..^2], StringComparison.Ordinal)) return null;
+        const string batchField = "; panelBatch=";
+        int split = line.IndexOf(batchField, start, StringComparison.Ordinal);
+        if (split - start is < 1 or > 19) return null;
+        int batchStart = split + batchField.Length;
+        int labels = line.IndexOf(Labels, batchStart, StringComparison.Ordinal);
+        if (labels - batchStart is < 1 or > 19) return null;
+        static bool Number(ReadOnlySpan<char> token, out long value) => long.TryParse(token, out value) &&
+            (token.Length == 1 || token[0] != '0') && !token.ContainsAnyExceptInRange('0', '9');
+        if (!Number(line.AsSpan(start, split - start), out var revision) ||
+            !Number(line.AsSpan(batchStart, labels - batchStart), out var batch) || batch == 0) return null;
+        var match = Fields.Match(line[(labels + Labels.Length)..^(End.Length - 2)]);
+        if (!match.Success) return null;
+        int[] Indices(string name)
+        {
+            var text = match.Groups[name].Value;
+            if (text.Length == 0) return [];
+            if (text.Length > 19) return [-1];
+            var ids = text.Split(',').Select(x => x.Length == 1 ? x[0] - '0' : -1).ToArray();
+            return ids.SequenceEqual(ids.Order()) ? ids : [-1];
+        }
+        var full = Indices("full");
+        var cut = Indices("cut");
+        if (!full.Concat(cut).Concat(Indices("other")).Order().SequenceEqual(Enumerable.Range(0, 10))) return null;
+        // 与已实测的面板层对应关系逐行比对，缺项、重复或未知一律中断。
+        if (full.Length == 0) return null;
+        var rows = string.Join(" ", full.Select(i =>
+            $"[listIndex={i}, panelSlotIndex={i}, sameInstanceSetupArg={i}, slotLabel={i + 1}]"));
+        return rows == match.Groups["rows"].Value ? new Frame(number, revision, batch, full, cut) : null;
+    }
+
+    private static IEnumerable<List<Frame>> Runs(IEnumerable<string> lines)
+    {
+        List<Frame> run = [];
+        int number = 0;
+        foreach (var raw in lines)
+        {
+            number++;
+            int index = raw.IndexOf("Phase 0 observer heartbeat:", StringComparison.Ordinal);
+            if (index < 0 && !raw.Contains("Phase 0 slot trace ") && !raw.Contains("Phase 0 observer sample failed") &&
+                !raw.Contains("Phase 0 owner verification") && !raw.Contains("saveObservation seq=")) continue;
+            string line = index < 0 ? "" : raw[index..];
+            if (line == Beat + "unchanged since previous observation.") continue;
+            if (Parse(line, number) is { } frame)
+            {
+                if (run.Count > 0 && (run[^1].Revision != frame.Revision || run[^1].Batch != frame.Batch))
+                {
+                    yield return run;
+                    run = [];
+                }
+                run.Add(frame);
+                continue;
+            }
+            if (run.Count == 0) continue;
+            yield return run;
+            run = [];
+        }
+        if (run.Count > 0) yield return run;
+    }
+
+    // 打开动画或整屏淡入也会改变集合。要求出现两个相反的端点窗口，
+    // 且仅靠局部窗口就能覆盖全部索引；不把单帧展示十项当作滚动证据。
+    private static bool Covered(List<Frame> run) =>
+        run.Any(f => f.Full[0] == 0 && f.Full[^1] < 9) &&
+        run.Any(f => f.Full[0] > 0 && f.Full[^1] == 9) &&
+        run.Where(f => f.Full.Length < 10).SelectMany(f => f.Full).Distinct().Count() == 10;
+
+    // A detached menu is audited separately. It cannot supply a RunningGame heartbeat.
+    private static readonly int[] Targets = [0, 2, 4, 6, 8, 9, 0, 9, 0];
+    private static bool CopyCoverage(IEnumerable<string> lines, List<Frame> frames)
+    {
+        const string prefix = "Slot view copy ";
+        bool ready = false, finished = false;
+        List<int> positions = [];
+        int number = 0;
+        foreach (string raw in lines)
+        {
+            number++;
+            int offset = raw.IndexOf(prefix, StringComparison.Ordinal);
+            if (offset < 0) continue;
+            var line = raw[(offset + prefix.Length)..];
+            if (finished || line.StartsWith("failed")) return false;
+            if (!ready) { ready = line == "ready"; if (!line.StartsWith("step=")) continue; }
+            int i = frames.Count;
+            if (line == "finished") { finished = true; continue; }
+            if (!ready || i >= Targets.Length) return false;
+            var head = $"step={i} target={Targets[i]} selected={Targets[i]} x=";
+            const string marker = " selectionRevision=";
+            int split = line.IndexOf(marker, StringComparison.Ordinal);
+            if (!line.StartsWith(head, StringComparison.Ordinal) || split <= head.Length ||
+                !int.TryParse(line.AsSpan(head.Length, split - head.Length), out int x) ||
+                ParsePanels(line, split + marker.Length, number) is not { } f ||
+                (i > 0 && (f.Revision != frames[0].Revision || f.Batch != frames[0].Batch))) return false;
+            frames.Add(f);
+            positions.Add(x);
+        }
+        // Compare rapid returns with each other. The initial animated scroll can settle at a different offset.
+        return finished && frames.Count == Targets.Length && Covered(frames.Take(6).ToList()) &&
+            Enumerable.Range(0, Targets.Length).All(i => frames[i].Full.Contains(Targets[i])) &&
+            Enumerable.Range(1, 5).All(i => positions[i - 1] > positions[i]) &&
+            positions[6] > positions[7] && Math.Abs((long)positions[6] - positions[8]) <= 1 &&
+            frames[0].Full.SequenceEqual(frames[^1].Full) && frames[0].Clipped.SequenceEqual(frames[^1].Clipped);
+    }
+
+    internal static int ReportCopy(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            if (stream.Length > 16 * 1024 * 1024) return 2;
+            using var reader = new StreamReader(stream);
+            IEnumerable<string> Lines() { while (reader.ReadLine() is { } line) yield return line; }
+            List<Frame> frames = [];
+            bool passed = CopyCoverage(Lines(), frames);
+            Console.WriteLine(JsonSerializer.Serialize(new { detachedCopy = true, passed, frames, writeAllowed = false }));
+            return passed ? 0 : 1;
+        }
+        catch (Exception) { Console.Error.WriteLine("Cannot audit detached menu."); return 2; }
+    }
+
+    internal static int Report(string path)
+    {
+        try
+        {
+            using var file = File.OpenRead(path);
+            if (file.Length > 16 * 1024 * 1024) throw new InvalidDataException();
+            using var reader = new StreamReader(file);
+            IEnumerable<string> Lines() { while (reader.ReadLine() is { } line) yield return line; }
+            int runs = 0, covered = 0;
+            foreach (var run in Runs(Lines()))
+            {
+                runs++;
+                if (Covered(run)) covered++;
+                Console.WriteLine(JsonSerializer.Serialize(new { run = runs, frames = run,
+                    missing = Enumerable.Range(0, 10).Except(run.SelectMany(f => f.Full)) }));
+            }
+            Console.WriteLine(JsonSerializer.Serialize(new { runs, changedWindowsWithAllIndices = covered, rendering = "unknown", writeAllowed = false }));
+            return covered == 0 ? 1 : 0;
+        }
+        catch (Exception) { Console.Error.WriteLine("Cannot audit slot windows."); return 2; }
+    }
+
+    private static string Heartbeat(string panels) =>
+        "[Info] " + Beat + "flow (state only, not input routing): program=RunningGame; menuMode=active component candidate; " +
+        "saveSlotsMenu=visible-by-canvas-group; " + Active + "\"loader\"; activeAndEnabled=True; " + panels + "].";
+
+    internal static void CheckSamples(params string[] samples)
+    {
+        var runs = Runs(samples.Select(Heartbeat)).ToArray();
+        if (runs.Length != 3 || runs[0].Count != 3 || !Covered(runs[0]) ||
+            !runs[0][1].Clipped.SequenceEqual(new[] { 0, 5 }) || !runs[0][1].Full.SequenceEqual(new[] { 1, 2, 3, 4 }) ||
+            runs[1].Single().Revision != runs[0][0].Revision + 1 || runs[2].Count != 2 ||
+            runs[2][0].Revision != runs[1][0].Revision + 1 || !Covered(runs[2]))
+            throw new Exception("registered panel sampling did not split menu runs");
+        Console.WriteLine("Registered Setup -> ReadSlotMenu -> audit: clipping, back after trace cap, interrupted read and recovery passed");
+    }
+
+    internal static void Test(DescribePanels describe)
+    {
+        string Window(int start, int size = 5)
+        {
+            int budget = 10;
+            var panels = describe(10, ref budget, 1, i => (1, () =>
+                (i >= start && i < start + size, i == start - 1 || i == start + size, $"Save Slot {i + 1}", i, i)));
+            return Heartbeat("selectionRevision=8; panelBatch=12; " + panels);
+        }
+        var first = Window(0);
+        var last = Window(5);
+        var copy = Targets.Select((target, i) => {
+            var window = target < 5 ? first : last;
+            return $"Slot view copy step={i} target={target} selected={target} x={-target * 40} " +
+                window[window.IndexOf("selectionRevision=", StringComparison.Ordinal)..^2];
+        }).Prepend("Slot view copy ready").Append("Slot view copy finished").ToArray();
+        if (!CopyCoverage(copy, []) || Runs(copy).Any() || CopyCoverage(copy.SkipLast(1), []) ||
+            CopyCoverage(copy.Select(x => x.Replace("selected=9", "selected=0")), []) ||
+            CopyCoverage(copy.Select(x => x.Replace("x=-360", "x=0")), []) ||
+            CopyCoverage(copy.Select((x,i) => i == 7 ? x.Replace("x=0", "x=-40") : x), []) ||
+            CopyCoverage(copy.Select((x,i) => i == 9 ? x.Replace("clippedIndices=[5]", "clippedIndices=[]") : x), []) ||
+            CopyCoverage(copy.Select(x => x.Replace("slotLabel=10]", "slotLabel=9]")), []) ||
+            CopyCoverage(copy.Select((x,i) => i == 7 ? x.Replace("Revision=8", "Revision=9") : x), []) ||
+            CopyCoverage(copy.Select((x,i) => i == 7 ? x.Replace("panelBatch=12", "panelBatch=13") : x), []))
+            throw new Exception("detached menu coverage");
+        var reopened = last.Replace("selectionRevision=8;", "selectionRevision=10;");
+        foreach (string batch in new[] { "0", "-1", "13", "012", "", "9223372036854775808" })
+            if (Runs([first, last.Replace("panelBatch=12;", $"panelBatch={batch};")]).Any(Covered))
+                throw new Exception("joined different or invalid panel batches");
+        var split = Runs([first, reopened, first]).ToArray();
+        if (split.Length != 3 || split.Any(Covered) || split[1].Single().Revision != 10)
+            throw new Exception("unlogged menu transition joined slot windows");
+        foreach (string invalid in new[] { "", "08", "+8", "-8", "8 ", "9223372036854775808", "10000000000000000000" })
+            if (Runs([first.Replace("selectionRevision=8;", $"selectionRevision={invalid};")]).Any())
+                throw new Exception("invalid selection revision accepted");
+        var run = Runs([first, Beat + "unchanged since previous observation.", last]).Single();
+        if (run.Count != 2 || !Covered(run) || !run[0].Clipped.SequenceEqual(new[] { 5 }) || run[1].Line != 3 ||
+            Runs([first, first]).Any(Covered) || !Runs([last, Window(3), first]).Any(Covered)) throw new Exception("slot coverage");
+        var all = Window(0, 10);
+        var empty = Window(0, 0);
+        if (Runs([empty, all]).Any(Covered) || Runs([first, all]).Any(Covered) ||
+            Runs([Window(0, 4), all, last]).Any(Covered)) throw new Exception("animation counted as scroll");
+        foreach (var boundary in new[] { empty, "Phase 0 slot trace sample=1/128 event=Back", "Phase 0 observer sample failed", Beat + "closed",
+            first.Replace("slotLabel=1]", "slotLabel=2]"), first.Replace("sameInstanceSetupArg=1,", "sameInstanceSetupArg=unknown,"),
+            first.Replace("clippedIndices=[5]", "clippedIndices=[4]"), first.Replace("; clippedIndices=[5]", ""),
+            first.Replace("truncated=False", "truncated=True"), first.Replace("program=RunningGame", "program=LoadingMainScene") })
+            if (Runs([first, boundary, last]).Any(Covered)) throw new Exception("joined incomplete slot windows");
+        Console.WriteLine("Slot window audit: full-only coverage, repeated heartbeat, menu boundaries and inconsistent mappings passed");
+    }
+}

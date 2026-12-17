@@ -1,0 +1,114 @@
+using static KingdomThreeIslands.Models.FirstSlotWritePolicy;
+
+// Synthetic indices deliberately don't suggest any real UI-to-native mapping.
+const int first = 7, later = 8;
+const string context = "synthetic-build/profile/operation";
+var id = Guid.NewGuid();
+var binding = new Binding(id, new(), new());
+var request = new Request(Operation.CreateModCampaign, first, context, id, 0, CreationPath.Ordinary, binding, SelectedDifficulty: 2);
+var mapEvidence = new EvidenceReference("fixture:mapping", context, EvidencePurpose.SlotMapping, binding);
+var backupEvidence = new EvidenceReference("fixture:backup", context, EvidencePurpose.FirstSlotBackup, binding);
+var globalEvidence = new EvidenceReference("fixture:global", context, EvidencePurpose.PreserveOtherSlots, binding);
+var sideEvidence = new EvidenceReference("fixture:side-files", context, EvidencePurpose.FirstSlotSideFiles, binding);
+var range = new VerifiedNativeRange(id, first, later, new("fixture:range", context, EvidencePurpose.NativeSlotRange, binding), true);
+var empty = new SlotObservation(id, first, SlotState.VerifiedEmpty, 0, CreationPath.Ordinary,
+    new("fixture:empty", context, EvidencePurpose.EmptySlot, binding), true, new("empty", "manifest"));
+var backupId = Guid.NewGuid();
+CompletedFirstSlotBackup Proof(int slot, EvidenceReference evidence) => new(slot, evidence, backupId, empty.Original);
+var facts = new Facts(new(1, first, mapEvidence), Proof(first, backupEvidence), new(globalEvidence), new(first, sideEvidence), range, empty);
+
+const string operation = "Not a mod campaign creation request.";
+const string mapping = "UI slot 1 mapping is not verified for this context.";
+const string wrongSlot = "Requested native slot does not match UI slot 1.";
+const string backup = "First-slot backup is not complete for this context.";
+const string global = "Preservation of other slots in the shared global save is not verified.";
+const string sideFiles = "Side-file destinations are not verified as first-slot-only.";
+const string allowed = "First-slot policy requirements met.";
+
+const string identity = "Expected an identified supported campaign request.";
+const string bounds = "Native slot is outside the verified range or range is unverified.";
+const string vacancy = "Slot state is not verified for this path.";
+var cases = new List<(string Name, Request? Request, Facts? Facts, bool Allow, string Reason)>
+{
+    ("null facts", request, null, false, mapping),
+    ("no mapping", request, facts with { Mapping = null }, false, mapping),
+    ("missing request slot", request with { NativeSlot = null }, facts, false, wrongSlot),
+    ("later request slot with identical evidence", request with { NativeSlot = later }, facts, false, wrongSlot),
+    ("mapping for UI slot 2", request with { NativeSlot = later }, facts with { Mapping = new(2, later, mapEvidence) }, false, mapping),
+    ("vanilla request", request with { Operation = Operation.VanillaCampaign }, facts, false, operation),
+    ("default operation", request with { Operation = default }, facts, false, operation),
+    ("null request", null, facts, false, operation),
+    ("missing backup", request, facts with { Backup = null }, false, backup),
+    ("backup for later slot", request, facts with { Backup = Proof(later, backupEvidence) }, false, backup),
+    ("missing global preservation", request, facts with { GlobalPreservation = null }, false, global),
+    ("unknown side files", request, facts with { SideFileDestinations = null }, false, sideFiles),
+    ("side files for later slot", request, facts with { SideFileDestinations = new(later, sideEvidence) }, false, sideFiles),
+    ("UI observation alone cannot prove persistence", request, facts with
+    {
+        Mapping = new(1, first, mapEvidence with { Purpose = EvidencePurpose.UiPanelObservation })
+    }, false, mapping),
+    ("complete synthetic facts", request, facts, true, allowed),
+    ("missing difficulty", request with { SelectedDifficulty = null }, facts, false, identity),
+    ("negative difficulty", request with { SelectedDifficulty = -1 }, facts, false, identity),
+    ("excess difficulty", request with { SelectedDifficulty = 5 }, facts, false, identity),
+    ("blank source ID", request, facts with { Mapping = new(1, first, mapEvidence with { SourceId = " " }) }, false, mapping),
+    ("mapping context mismatch", request, facts with { Mapping = new(1, first, mapEvidence with { ContextId = "other context" }) }, false, mapping),
+    ("backup context mismatch", request, facts with { Backup = Proof(first, backupEvidence with { ContextId = "other context" }) }, false, backup),
+    ("global source missing", request, facts with { GlobalPreservation = new(globalEvidence with { SourceId = "" }) }, false, global),
+    ("side-file context missing", request, facts with { SideFileDestinations = new(first, sideEvidence with { ContextId = "" }) }, false, sideFiles),
+    ("mapping reference reused for backup in same context", request, facts with { Backup = Proof(first, mapEvidence) }, false, backup),
+    ("wrong mapping purpose", request, facts with { Mapping = new(1, first, backupEvidence) }, false, mapping),
+    ("wrong global preservation purpose", request, facts with { GlobalPreservation = new(sideEvidence) }, false, global),
+    ("wrong side-file purpose", request, facts with { SideFileDestinations = new(first, globalEvidence) }, false, sideFiles),
+    ("default unknown purpose", request, facts with { Backup = Proof(first, backupEvidence with { Purpose = default }) }, false, backup),
+    ("undefined purpose", request, facts with { Backup = Proof(first, backupEvidence with { Purpose = (EvidencePurpose)999 }) }, false, backup),
+    ("null nested mapping evidence", request, facts with { Mapping = new(1, first, null!) }, false, mapping),
+    ("null nested backup evidence", request, facts with { Backup = Proof(first, null!) }, false, backup),
+    ("null nested global evidence", request, facts with { GlobalPreservation = new(Evidence: null!) }, false, global),
+    ("null nested side-file evidence", request, facts with { SideFileDestinations = new(first, null!) }, false, sideFiles),
+    ("matching blank contexts", request with { ContextId = " " }, facts with { Mapping = new(1, first, mapEvidence with { ContextId = " " }) }, false, mapping),
+    ("negative native request slot", request with { NativeSlot = -1 }, facts, false, wrongSlot),
+    ("matching negative native mapping and request", request with { NativeSlot = -1 }, facts with { Mapping = new(1, -1, mapEvidence) }, false, mapping),
+    ("ordinal case mismatch", request, facts with { Backup = Proof(first, backupEvidence with { ContextId = context.ToUpperInvariant() }) }, false, backup),
+    ("same source ID with independently typed purpose", request, facts with { Backup = Proof(first, backupEvidence with { SourceId = mapEvidence.SourceId }) }, true, allowed),
+    ("different nonblank source label is not authenticated", request, facts with { Backup = Proof(first, backupEvidence with { SourceId = "another-record" }) }, true, allowed),
+};
+
+foreach (var bad in new[] {
+    request with { OperationId = Guid.Empty }, request with { Challenge = null }, request with { Challenge = 1 },
+    request with { Path = default }, request with { Path = CreationPath.LoadFailureRecovery }, request with { Path = (CreationPath)99 }
+}) cases.Add(("invalid request " + bad, bad, facts, false, identity));
+
+foreach (var bad in new VerifiedNativeRange?[] {
+    null, range with { Start = -1 }, range with { Start = later, EndExclusive = later + 1 },
+    range with { Start = 0, EndExclusive = first }, range with { EndExclusive = first },
+    range with { OperationId = Guid.Empty }, range with { OperationId = Guid.NewGuid() },
+    range with { Evidence = null! }, range with { Evidence = mapEvidence },
+    range with { Evidence = range.Evidence with { ContextId = "other" } },
+    range with { Evidence = range.Evidence with { SourceId = " " } }
+}) cases.Add(("invalid range " + bad, request, facts with { Range = bad }, false, bounds));
+
+foreach (var bad in new SlotObservation?[] {
+    null, empty with { State = default }, empty with { State = SlotState.QueryReturnedFalse },
+    empty with { State = SlotState.Occupied }, empty with { State = (SlotState)99 },
+    empty with { NativeSlot = later }, empty with { NativeSlot = -1 },
+    empty with { OperationId = Guid.Empty }, empty with { OperationId = Guid.NewGuid() },
+    empty with { Challenge = null }, empty with { Challenge = 1 }, empty with { Path = default },
+    empty with { Path = CreationPath.LoadFailureRecovery }, empty with { Path = (CreationPath)99 },
+    empty with { Evidence = null! }, empty with { Evidence = empty.Evidence with { ContextId = "other" } },
+    empty with { Evidence = empty.Evidence with { SourceId = " " } }
+}) cases.Add(("invalid observation " + bad, request, facts with { Observation = bad }, false, vacancy));
+foreach (var purpose in Enum.GetValues<EvidencePurpose>())
+    if (purpose != EvidencePurpose.EmptySlot)
+        cases.Add(("wrong vacancy purpose " + purpose, request, facts with {
+            Observation = empty with { Evidence = empty.Evidence with { Purpose = purpose } }
+        }, false, vacancy));
+
+foreach (var test in cases)
+{
+    var actual = Validate(test.Request, test.Facts, true);
+    if (actual.Allow != test.Allow || actual.Reason != test.Reason)
+        throw new Exception($"{test.Name}: expected ({test.Allow}, {test.Reason}); got {actual}.");
+    Console.WriteLine($"PASS {test.Name}");
+}
+Console.WriteLine($"{cases.Count}/{cases.Count} cases passed.");
