@@ -4,6 +4,11 @@
 
 ## 需求验收总表｜2026-12-17
 
+### 原生主对象扩展：科技、雕像、贤者和坐骑｜2026-12-17 14:41
+
+- Steam build 27444405，`5498E053` / `round-85bf1f7f9b57488b9f06854c5c909471`，PID 15328。扩展停用副本主对象清单：两类科技的 `PayableUpgradeData.cooldown`、四类雕像的 `CRPCStamp`、六类贤者的 `CabinData` 与火贤者附加 `PersistentMultiRouterSaveData`、五类坐骑的 `SteedSpawnData`，并保留狮鹫的 `GriffinAnimHelperData`。两路线共 39 个主对象，放置、反序原生 ID 读回、重建和返航均通过；第二路线跨进程 WorldData 轮也通过，5 岛共重建 34 个、拾取余下 14 颗奖励。正常退出、安装恢复、十槽与共享字段审计通过，非日志差异 0。[对象适配记录](docs/campaigns/adapters.md#原生-id-与-objectdata)
+- `E26C6333`、`D01D8C47` 先用于定位组件：三头犬和普通门直接构造 `ObjectData` 会抛异常，未将它们标记为已支持；本轮仅提交已通过的对象类型。实际付款、激活、任务状态和活动世界仍待验。
+
 ### 普通战役文件名表与观测安装｜2026-12-17 14:28
 
 - Steam build 27444405，`D9DED5C2` / `round-40ee653921b34413a4cba17965def3cc`，PID 21016。原版表正反序 220 次查询，10 × 11 个普通战役名称逐个匹配；16 个只读 Postfix 安装通过。两路线 18 站、8 次返航、两次回滚通过，正常退出、原 DLL 与配置恢复，非日志差异 0，十槽及共享字段无变化。未进入活动关卡，不能据此推断加载顺序或实际写入归属。[验证范围](docs/campaigns/verification.md#原版文件名与关卡观测)

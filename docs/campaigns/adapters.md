@@ -62,6 +62,10 @@
 
 ### 原生 ID 与 ObjectData
 
+`E26C6333` / `round-fbf26c56ddca46949cc316d18495b71a` 探测停用副本。`CabinData.currencyType` 和 `SteedSpawnData.currency` 字段名不同，两种都需连同 `price`、`needsGems` 校验。石铁尚未建成时读取 `PayableUpgradeData.cooldown`。雕像的 `serializeComponents=true`，此时只观察到 `CRPCStamp`，不说明献祭状态已保存。狮鹫另有 `GriffinAnimHelperData`，火贤者另有 `PersistentMultiRouterSaveData`，必须校验附加组件在正确点位上且不重复。普通小门和三头犬在直接构造 `ObjectData` 时抛异常，该轮未通过。
+
+`5498E053` / `round-85bf1f7f9b57488b9f06854c5c909471`：已将可正常构造的主对象纳入 [BlockInventory](../../src/Campaigns/BlockInventory.cs)。原生对象保存前按可信模板路径定位唯一子对象，完整批次先核对稳定键、占地、付款或冷却字段及组件标签，再捕获；读回按本次捕获的原生 ID 反序关联稳定键，不依赖对象顺序。每个岛的 `Block stream PASS` 同时核对对象 JSON、组件数量、修订和新指针。普通门、三头犬、实际付款和已激活状态继续排除在通过范围外。
+
 `EB07C979` / `round-72d9a8688aff493e883798abd9460b4f`：停用副本上执行 `RecalcCache`、`RegisterPersistent`、`GetID`、`new IslandSaveData.ObjectData(child, false)`。构造器记录的是**直接父节点的局部坐标**，原地块根没有持久身份。即使 `serializeComponents=false`，三种主对象都会产生 `CRPCStamp/CRPCSaveData`，商人生成器与宝箱各多一个玩法组件。不能根据开关推断组件列表为空。
 
 `6DD9C3D9` / `round-fe84498cc18543f5840e5dd032aa74fa`：在停用测试层级把主对象移到统一原点下，保持世界位置，再捕获原生对象。注册集合和双向 ID 表仅在菜单主线程同步调用期间换成临时空表，`finally` 恢复并核对三个引用。只在同一次捕获内关联原生 ID 和稳定键，不能假定重新注册的 ID 不变。对象反序写入，核对双向查询、路径、位置、组件与完整对象 JSON；十次读回共 39 条对象记录、48 条组件记录。未调用 `SerializeObjects`、`TryPopObjectsToScene` 或正式保存。

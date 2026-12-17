@@ -6,7 +6,9 @@ namespace KingdomThreeIslands.Campaigns;
 // Only the primary gameplay child belongs to a site. Scenery and spawned actors have separate lifetimes.
 internal static class BlockInventory
 {
-    internal sealed record Primary(Entry Site, string Prefab, float Offset, bool? HasSpawned, int? Gems);
+    internal sealed record Offer(int Price, bool NeedsGems, int Currency);
+    internal sealed record Primary(Entry Site, string Prefab, float Offset, bool? HasSpawned, int? Gems,
+        Offer? Payment = null, float? Cooldown = null);
     internal sealed record Link(Primary Row, string NativeId);
     internal sealed record ObjectRef(string NativeId, string Prefab, float X);
 
@@ -34,8 +36,18 @@ internal static class BlockInventory
         return true;
     }
 
+    internal static bool IsCabin(string item) => item is "core.stable" or "core.ballista" or "core.baker" or
+        "core.knight-hermit" or "core.horn" or "extras.fire";
+
+    // Cerberus requires the puzzle controller as well as a SteedSpawn.
+    internal static bool HasOffer(string item) => IsCabin(item) || item is "core.griffin" or "core.lizard" or
+        "extras.cat-cart" or "extras.day-night" or "extras.sleipnir";
+
+    private static bool IsStatue(string item) => item is "core.archer" or "core.builder" or "core.farmer" or "core.knight";
+
     internal static CampaignLayout Select(CampaignLayout full) => full with {
-        Points = full.Points.Where(p => p.Item.Id is "core.camp" or "core.merchant" or "core.chest").ToArray()
+        Points = full.Points.Where(p => HasOffer(p.Item.Id) || IsStatue(p.Item.Id) ||
+            p.Item.Id is "core.camp" or "core.merchant" or "core.chest" or "core.stone" or "core.iron").ToArray()
     };
 
     // Check the entire batch against trusted templates before applying any component data.
@@ -58,10 +70,16 @@ internal static class BlockInventory
             var x = row.Site.Anchor + row.Offset;
             if (string.IsNullOrWhiteSpace(row.Prefab) || !float.IsFinite(x) || x < row.Site.Bounds.Left ||
                 x > row.Site.Bounds.Right || byKey[row.Site.Key] != row) return false;
+            var empty = row with { HasSpawned = null, Gems = null, Payment = null, Cooldown = null };
             bool valid = row.Site.Item switch {
-                "core.camp" => row.HasSpawned == null && row.Gems == null,
-                "core.merchant" => row.HasSpawned.HasValue && row.Gems == null,
-                "core.chest" => row.HasSpawned == null && row.Gems == rewards[0].Diamonds,
+                "core.camp" => row == empty,
+                "core.merchant" => row.HasSpawned.HasValue && row == (empty with { HasSpawned = row.HasSpawned }),
+                "core.chest" => row == (empty with { Gems = rewards[0].Diamonds }),
+                "core.stone" or "core.iron" => row.Cooldown is float time && float.IsFinite(time) && time >= 0 &&
+                    row == (empty with { Cooldown = time }),
+                var item when IsStatue(item) => row == empty,
+                var item when HasOffer(item) => row.Payment is { Price: >= 0, Currency: 0 or 1 } &&
+                    row == (empty with { Payment = row.Payment }),
                 _ => false
             };
             if (!valid) return false;

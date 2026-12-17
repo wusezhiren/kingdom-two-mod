@@ -24,7 +24,7 @@ internal sealed partial class IslandSceneDrill
     private sealed record Binding(Primary Row, Persistent Child);
 
     // The only destinations are fresh, inactive copies. Never run Awake or pop a world.
-    private static void ApplyAndCheck(Binding binding)
+    private void ApplyAndCheck(Binding binding)
     {
         var (row, child) = binding;
         if (child == null || child.gameObject.activeInHierarchy || child.path != row.Prefab)
@@ -53,7 +53,42 @@ internal sealed partial class IslandSceneDrill
             if (data.coins != gems || chest.currencyAmount != gems) throw new InvalidDataException();
             return;
         }
-        if (child.GetComponent<BeggarCamp>() == null) throw new InvalidDataException();
+        if (row.Payment is { } offer)
+        {
+            if (BlockInventory.IsCabin(row.Site.Item))
+            {
+                var cabin = child.GetComponent<Cabin>();
+                cabin.price = offer.Price + 1;
+                cabin.Persistent_IBehaviour_ApplyData(new CabinData { price = offer.Price, needsGems = offer.NeedsGems,
+                    currencyType = (CurrencyType)offer.Currency });
+                var data = cabin.Persistent_IBehaviour_RetrieveData().Cast<CabinData>();
+                if (new BlockInventory.Offer(data.price, data.needsGems, (int)data.currencyType) != offer || cabin.price != offer.Price)
+                    throw new InvalidDataException();
+            }
+            else
+            {
+                var steed = child.GetComponent<SteedSpawn>();
+                steed.price = offer.Price + 1;
+                steed.Persistent_IBehaviour_ApplyData(new SteedSpawnData { price = offer.Price, needsGems = offer.NeedsGems,
+                    currency = (CurrencyType)offer.Currency });
+                var data = steed.Persistent_IBehaviour_RetrieveData().Cast<SteedSpawnData>();
+                if (new BlockInventory.Offer(data.price, data.needsGems, (int)data.currency) != offer || steed.price != offer.Price)
+                    throw new InvalidDataException();
+            }
+            return;
+        }
+        if (row.Cooldown is float time)
+        {
+            var upgrade = child.GetComponent<PayableUpgrade>();
+            var configured = upgrade.cooldown;
+            var available = upgrade.timeAvailableFrom;
+            upgrade.Persistent_IBehaviour_ApplyData(new PayableUpgradeData { cooldown = time });
+            var remaining = upgrade.Persistent_IBehaviour_RetrieveData().Cast<PayableUpgradeData>().cooldown;
+            log.LogInfo($"Upgrade check {row.Site.Item} configured={configured}:{upgrade.cooldown} available={available}:{upgrade.timeAvailableFrom} remaining={remaining}");
+            if (remaining != time) throw new InvalidDataException();
+            return;
+        }
+        if (child.GetComponent<BeggarCamp>() == null && child.GetComponent<Statue>() == null) throw new InvalidDataException();
     }
 
     private static Primary[] Initial(Guid run, int island, B.Placement[] plan,
@@ -63,10 +98,12 @@ internal sealed partial class IslandSceneDrill
             var child = PrimaryBlockReader.Resolve(block, point.Item.Id);
             var source = Resources.Load<GameObject>(child.path);
             if (source == null || source.scene.IsValid() || source.GetComponent<Persistent>()?.path != child.path ||
-                child.serializeComponents) throw new InvalidDataException();
+                child.serializeComponents != (point.Item.Kind == "statue")) throw new InvalidDataException();
             var site = new Entry(SiteInventory.Key(run, island, point.Id), point.Item.Id, p.Anchor, p.Bounds);
             return new Primary(site, child.path, PrimaryBlockReader.Offset(block, child),
-                point.Item.Id == "core.merchant" ? true : null, point.Diamonds > 0 ? point.Diamonds : null);
+                point.Item.Id == "core.merchant" ? true : null, point.Diamonds > 0 ? point.Diamonds : null,
+                BlockInventory.HasOffer(point.Item.Id) ? new(island + 1, false, island % 2) : null,
+                point.Item.Kind == "tech" ? 2.5f : null);
         }).ToArray();
 
     private Dictionary<string, ObjectData> CloneBlocks(V game, V.Context owner, CampaignLayout layout,
@@ -108,7 +145,7 @@ internal sealed partial class IslandSceneDrill
                 var offset = PrimaryBlockReader.Offset(block.gameObject, child);
                 if (Math.Abs(root.transform.InverseTransformPoint(child.transform.position).x - (site.Anchor + offset)) > .001f)
                     throw new InvalidDataException();
-                observed.Add(new(new(site, child.path, offset, row.HasSpawned, row.Gems), child));
+                observed.Add(new(row with { Site = site, Prefab = child.path, Offset = offset }, child));
             }
             stage = "block-preflight";
             if (!BlockInventory.Matches(layout, owner.RunId, island, game.At(island).BonusReleased,
@@ -182,7 +219,9 @@ internal sealed partial class IslandSceneDrill
 
     private static Primary CheckComponents(Primary row, ObjectData obj)
     {
-        bool stamp = false;
+        bool stamp = false, helper = false, router = false;
+        BlockInventory.Offer? payment = null;
+        float? cooldown = null;
         bool? spawned = null;
         int? gems = null;
         for (int i = 0; i < obj.componentData2.Count; i++)
@@ -194,10 +233,25 @@ internal sealed partial class IslandSceneDrill
                 gems = JsonUtility.FromJson(c.data, Il2CppType.Of<ChestData>()).Cast<ChestData>().coins;
             else if (spawned == null && c.name == nameof(MerchantSpawner) && c.type == nameof(MerchantSpawnerData))
                 spawned = JsonUtility.FromJson(c.data, Il2CppType.Of<MerchantSpawnerData>()).Cast<MerchantSpawnerData>().hasSpawned;
+            else if (payment == null && BlockInventory.IsCabin(row.Site.Item) && c.name == nameof(Cabin) && c.type == nameof(CabinData))
+            {
+                var data = JsonUtility.FromJson(c.data, Il2CppType.Of<CabinData>()).Cast<CabinData>();
+                payment = new(data.price, data.needsGems, (int)data.currencyType);
+            }
+            else if (payment == null && !BlockInventory.IsCabin(row.Site.Item) && c.name == nameof(SteedSpawn) && c.type == nameof(SteedSpawnData))
+            {
+                var data = JsonUtility.FromJson(c.data, Il2CppType.Of<SteedSpawnData>()).Cast<SteedSpawnData>();
+                payment = new(data.price, data.needsGems, (int)data.currency);
+            }
+            else if (cooldown == null && c.name == nameof(PayableUpgrade) && c.type == nameof(PayableUpgradeData))
+                cooldown = JsonUtility.FromJson(c.data, Il2CppType.Of<PayableUpgradeData>()).Cast<PayableUpgradeData>().cooldown;
+            else if (!helper && c.name == nameof(GriffinAnimHelper) && c.type == nameof(GriffinAnimHelperData)) helper = true;
+            else if (!router && c.name == nameof(PersistentMultiRouter) && c.type == nameof(PersistentMultiRouterSaveData)) router = true;
             else throw new InvalidDataException();
         }
-        var observed = row with { HasSpawned = spawned, Gems = gems };
-        if (!stamp || observed != row) throw new InvalidDataException();
+        var observed = row with { HasSpawned = spawned, Gems = gems, Payment = payment, Cooldown = cooldown };
+        if (!stamp || helper != (row.Site.Item == "core.griffin") || router != (row.Site.Item == "extras.fire") ||
+            observed != row) throw new InvalidDataException();
         return observed;
     }
 
@@ -313,8 +367,24 @@ internal sealed partial class IslandSceneDrill
         return result;
     }
 
-    private void CheckBlockRestore(V game, CampaignLayout layout, B.Placement[] plan,
-        IReadOnlyDictionary<string, GameObject> prefabs, B.Span edges, B.Span[] obstacles)
+    private Dictionary<string, GameObject> MeasurePrimaries(CampaignLayout layout, out IReadOnlyDictionary<string, B.Site> measured)
+    {
+        stage = "block-measure";
+        var registry = new TemplateRegistry();
+        var sources = new Dictionary<string, GameObject>();
+        LevelBlockReader.BindClassic(registry, onMeasured: sources.Add);
+        LevelBlockReader.BindNorse(registry, sources.Add);
+        LevelBlockReader.BindGreek(registry, sources.Add);
+        var pending = layout.Points.ToDictionary(p => p.Id, _ => (B.Site)new B.AwaitingTemplate());
+        if (!registry.TryMeasure(layout, pending, out measured, out var missing))
+        {
+            stage += "-" + missing;
+            throw new InvalidDataException();
+        }
+        return sources;
+    }
+
+    private void CheckBlockRestore(V game, B.Span edges, B.Span[] obstacles)
     {
         stage = "block-guard";
         game.RequireActiveIsland(fixtureOwner, 1);
@@ -323,15 +393,14 @@ internal sealed partial class IslandSceneDrill
         var transfer = WorldTransfer.Open();
         if (transfer is { Reading: true })
         {
-            ResumeWorld(transfer, prefabs, edges, obstacles);
+            ResumeWorld(transfer, edges, obstacles);
             return;
         }
         foreach (int second in new[] { 2, 3 })
-            CheckBlockRoute(game, layout, plan, prefabs, edges, obstacles, second, transfer);
+            CheckBlockRoute(game, edges, obstacles, second, transfer);
     }
 
-    private void CheckBlockRoute(V game, CampaignLayout layout, B.Placement[] plan,
-        IReadOnlyDictionary<string, GameObject> prefabs, B.Span edges, B.Span[] obstacles, int second, WorldTransfer? transfer)
+    private void CheckBlockRoute(V game, B.Span edges, B.Span[] obstacles, int second, WorldTransfer? transfer)
     {
         var registered = IslandSaveData.registeredPersistents;
         var count = registered?.Count;
@@ -341,13 +410,10 @@ internal sealed partial class IslandSceneDrill
         foreach (int island in new[] { 1, second, 5 - second, 4, 5 })
         {
             if (island != 1)
-            {
                 game = game.Sail(fixtureOwner, game.Current, island, true, V.Outcome.Arrived);
-                layout = BlockInventory.Select(FiveIslandLayout.Generate(game, island));
-                var states = layout.Points.ToDictionary(p => p.Id, p => (B.Site)(LevelBlockReader.ReadGeometry(
-                    prefabs[p.Item.Key], prefabs[p.Item.Key].transform) ?? throw new InvalidDataException()));
-                if (!B.TryPlan(layout, edges, 0, obstacles, states, out plan)) throw new InvalidDataException();
-            }
+            var layout = BlockInventory.Select(FiveIslandLayout.Generate(game, island));
+            var prefabs = MeasurePrimaries(layout, out var states);
+            if (!B.TryPlan(layout, edges, 0, obstacles, states, out var plan)) throw new InvalidDataException();
             stage = "block-source";
             var first = Initial(fixtureOwner.RunId, island, plan, prefabs);
             var captured = CloneBlocks(game, fixtureOwner, layout, prefabs, first, edges, obstacles);
@@ -366,7 +432,8 @@ internal sealed partial class IslandSceneDrill
             game = game.Sail(fixtureOwner, game.Current, island, true, V.Outcome.Arrived);
             ReloadRoster(ref roster, ref game, identity, before);
             stage = "block-return";
-            layout = BlockInventory.Select(FiveIslandLayout.Generate(game, island));
+            var layout = BlockInventory.Select(FiveIslandLayout.Generate(game, island));
+            var prefabs = MeasurePrimaries(layout, out _);
             var restored = ReadPrimaries(game, island, roster.campaigns[0].CurrentIsland);
             int countBefore = layout.Points.Length;
             if (!restored.Reverse().SequenceEqual(expected[island]) || V.OpenBonus(ref game, fixtureOwner, island) != 0 ||

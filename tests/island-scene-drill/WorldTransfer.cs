@@ -88,8 +88,7 @@ internal sealed partial class IslandSceneDrill
         }
     }
 
-    private void ResumeWorld(WorldTransfer transfer, IReadOnlyDictionary<string, GameObject> prefabs,
-        B.Span edges, B.Span[] obstacles)
+    private void ResumeWorld(WorldTransfer transfer, B.Span edges, B.Span[] obstacles)
     {
         stage = "world-resume";
         var (roster, id, game) = transfer.Load();
@@ -108,7 +107,7 @@ internal sealed partial class IslandSceneDrill
                 !game.At(island).BonusReleased || game.At(island).CollectedMask != 2 || V.OpenBonus(ref game, owner, island) != 0)
                 throw new InvalidDataException();
             var rows = ReadPrimaries(game, island, data);
-            rebuilt += CloneBlocks(game, owner, layout, prefabs, rows, edges, obstacles).Count;
+            rebuilt += CloneBlocks(game, owner, layout, MeasurePrimaries(layout, out _), rows, edges, obstacles).Count;
             foreach (int index in game.PendingDrops(island).ToArray())
             {
                 if (!V.CollectBonus(ref game, owner, island, index)) throw new InvalidDataException();
@@ -123,7 +122,7 @@ internal sealed partial class IslandSceneDrill
             if (game.Completed != (island == 1) || game.ReadyToSettle || game.PendingDrops(island).Any())
                 throw new InvalidDataException();
         }
-        if (rebuilt != 17 || picked != 14 || game.Capture().Progress.Purchased != V.Technology.Iron ||
+        if (rebuilt != 34 || picked != 14 || game.Capture().Progress.Purchased != V.Technology.Iron ||
             !game.Completed || game.CanSail(5)) throw new InvalidDataException();
         log.LogInfo($"World restart PASS islands=5 rebuilt={rebuilt} picked={picked} repeat=0 simulatedCompletion=true isolated=true");
     }

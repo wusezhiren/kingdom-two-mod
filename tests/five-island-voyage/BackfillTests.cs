@@ -142,10 +142,36 @@ internal static class BackfillTests
         var subset = BlockInventory.Select(layout);
         var primaries = rows.Where(r => subset.Points.Any(p => p.Item.Id == r.Item))
             .Select(r => new Primary(r, "fixture/" + r.Item, 0, r.Item == "core.merchant" ? true : null,
-                r == chest ? Layout.DiamondBonus(island) : null)).ToArray();
+                r == chest ? Layout.DiamondBonus(island) : null,
+                BlockInventory.HasOffer(r.Item) ? new(3, true, 1) : null,
+                r.Item is "core.stone" or "core.iron" ? 2.5f : null)).ToArray();
         bool Valid(Primary[] saved, Primary[] actual, bool opened = false) =>
             BlockInventory.Matches(subset, run, island, opened, saved, actual, edges, center, obstacles);
         Check(Valid(primaries, primaries.Reverse().ToArray()), "primary inventory");
+        foreach (var entry in primaries)
+        {
+            void Reject(Primary bad)
+            {
+                var wrong = primaries.Select(r => r == entry ? bad : r).ToArray();
+                Check(!Valid(wrong, wrong), "invalid or wrong component payload: " + entry.Site.Item);
+            }
+            if (entry.Payment is { } offer)
+            {
+                Reject(entry with { Payment = null });
+                Reject(entry with { Payment = offer with { Price = -1 } });
+                Reject(entry with { Payment = offer with { Currency = 2 } });
+                Check(!Valid(primaries, primaries.Select(r => r == entry ? r with { Payment = new(1, false, 0) } : r).ToArray()),
+                    "changed currency or price");
+            }
+            else Reject(entry with { Payment = new(1, false, 0) });
+            if (entry.Cooldown.HasValue)
+            {
+                Reject(entry with { Cooldown = null });
+                Reject(entry with { Cooldown = float.PositiveInfinity });
+                Reject(entry with { Cooldown = -1 });
+            }
+            else Reject(entry with { Cooldown = 0 });
+        }
         var links = primaries.Select((p, i) => new BlockInventory.Link(p, $"native-{i}")).ToArray();
         var objects = links.Reverse().Select(l => new BlockInventory.ObjectRef(l.NativeId, l.Row.Prefab,
             l.Row.Site.Anchor + l.Row.Offset)).ToArray();

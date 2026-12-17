@@ -16,12 +16,11 @@ internal sealed partial class IslandSceneDrill
         var game = V.Start(fixtureOwner, 1, new(V.Technology.Wood, fixtureOwner.CursedBaseline));
         var full = FiveIslandLayout.Generate(game, 1);
         // Deliberately test a subset on synthetic terrain, never treat the rest as removed.
-        var layout = BlockInventory.Select(full);
+        var layout = full with { Points = full.Points.Where(p => p.Item.Id is "core.camp" or "core.merchant" or "core.chest").ToArray() };
         if (layout.Points.Length != 5 || layout.Points.Select(p => p.Item.Id).Distinct().Count() != 3 || Level.isGenerating)
             throw new InvalidDataException();
         var registry = new TemplateRegistry();
-        var prefabs = new Dictionary<string, GameObject>();
-        LevelBlockReader.BindClassic(registry, message => log.LogInfo("Template source " + message), prefabs.Add);
+        LevelBlockReader.BindClassic(registry, message => log.LogInfo("Template source " + message));
         var states = layout.Points.ToDictionary(p => p.Id, _ => (B.Site)new B.AwaitingTemplate());
         stage = "template-read";
         if (!registry.TryMeasure(layout, states, out var measured, out var missing))
@@ -53,7 +52,7 @@ internal sealed partial class IslandSceneDrill
             !B.TryPlan(layout, edges, 0, occupied, restored, out var repeat) || repeat.Length != 0) throw new InvalidDataException();
         log.LogInfo("Template drill PASS native=3 planned=5 repeat=0 syntheticTerrain=true");
 #if BLOCK_RESTORE_DRILL_ONLY
-        CheckBlockRestore(game, layout, plan, prefabs, edges, occupied);
+        CheckBlockRestore(game, edges, occupied);
 #endif
     }
 }
