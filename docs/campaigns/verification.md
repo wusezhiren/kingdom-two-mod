@@ -16,7 +16,9 @@
 
 `-p:IslandSceneDrill=true -p:AutoSceneDrill=true -p:LevelObservation=true` 在菜单调用 [IslandFileTable](../../src/Adapters/IslandFileTable.cs)，只读原版已填充的 `fileProps`。核对版本、共享名和普通战役 `GetFilePropsForLand(slot, land, 0)`；槽号 0–9、岛号 0–10 正反序都须精确符合 `island-v35-c{slot}-l{land}`，表实例、版本和数量稳定。11 是文件表范围。副本写入测试在准备和提交时均须通过此检查。不能凭文件名推断 UI 映射或保存请求身份。
 
-[专用观测](../../src/Patches/LevelObservation.cs) 增加 7 个 Postfix，默认关闭保存诊断时总数为 16。事件只记录回调返回顺序和地形观测；`save-trigger`、`island-save-first-range` 都不表示落盘成功。活动关卡尚需验证新建、恢复、退回和切槽的时序。
+[专用观测](../../src/Patches/LevelObservation.cs) 增加 7 个 Postfix，保存诊断关闭时共 16 个。`save-trigger-return` 和 `island-save-return` 标记原生方法返回。仅列出普通战役文件表范围内的原生索引；其他请求只标 `scope=other`。启用保存诊断时还可见 `serialize-return` 和 `global-save-return`。这些记录不证明 UI 选择、请求身份或落盘成功。
+
+[LevelWindow](../../src/Core/LevelWindow.cs) 比较活动关卡、地面、边界及注册表计数。`loaded-new` 后连续两帧一致才报 `StableNew`；`loaded-save` 和 `pop-ok` 两者均到达后才可能报 `StableRestore`。重复、失败及新建与读档混杂时作废。回调重入、暂停采样或几何变化不能提供连续两帧的证据。此窗口仅描述观测，不授权投放建筑。活动关卡尚需验证新建、恢复、退回和切槽的时序。
 
 ## 跨进程隔离读回
 

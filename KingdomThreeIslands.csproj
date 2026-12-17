@@ -29,7 +29,7 @@
     <DefineConstants>$(DefineConstants);LEVEL_OBSERVATION</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(LevelObservation)' == 'true'">
-    <Compile Include="src/Patches/LevelObservation.cs" />
+    <Compile Include="src/Patches/LevelObservation.cs;src/Core/LevelWindow.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(LevelObservation)' == 'true' Or '$(NativeSlotDrill)' == 'true'">
     <Compile Include="src/Adapters/IslandFileTable.cs" />

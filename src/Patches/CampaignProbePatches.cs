@@ -317,6 +317,10 @@ internal static partial class CampaignProbePatches
     {
         var session = Volatile.Read(ref _session);
         if (session?.Saves is not { Exhausted: false } saves) return;
+#if LEVEL_OBSERVATION
+        if (point == SavePoint.Serialized) ObserveLevel("serialize-return");
+        if (point == SavePoint.SaveReturned) ObserveLevel("global-save-return");
+#endif
         SaveObservation.Context Read()
         {
             if (point == SavePoint.Created && (index != 0 || challenge != 0 || created is null))

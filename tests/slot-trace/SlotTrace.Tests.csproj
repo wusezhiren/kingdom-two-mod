@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Core/SaveObservation.cs" />
+    <Compile Include="../../src/Core/LevelWindow.cs;LevelWindowTests.cs.txt" />
     <Compile Include="../../src/Models/FiveIslandLayout.cs;../../src/Models/FiveIslandVoyage.cs" />
     <Compile Include="../../src/Core/SlotTrace.cs;../../src/Core/ProbeSampling.cs" />
     <Compile Include="../../src/Plugin.cs;../../src/PluginInfo.cs;Cleanup.cs.txt" />

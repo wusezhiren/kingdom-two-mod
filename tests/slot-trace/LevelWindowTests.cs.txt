@@ -1,0 +1,57 @@
+using KingdomThreeIslands.Core;
+using static KingdomThreeIslands.Core.LevelWindow.Phase;
+
+internal static class LevelWindowTests
+{
+    internal static void Run()
+    {
+        var window = new LevelWindow();
+        var data = new LevelWindow.Sample(1, 2, 3, 24, 18, 18, 34, 2, 200, -166, 234, -100, 100);
+        void Expect(int frame, LevelWindow.Sample? sample, LevelWindow.Phase expected)
+        {
+            var actual = window.Tick(frame, sample);
+            if (actual != expected) throw new Exception($"Unexpected level window {actual}, expected {expected}");
+        }
+        window.Event("generated");
+        Expect(1, data, Waiting);
+        window.Event("loaded-new");
+        Expect(2, data, Sampling);
+        Expect(2, data, Sampling);
+        Expect(4, data, Sampling);
+        Expect(5, data, StableNew);
+        window.Event("serialize-return");
+        Expect(6, data, Sampling);
+        Expect(7, data with { Registered = 25 }, Sampling);
+        Expect(8, data with { Ids = 19 }, Waiting);
+        Expect(9, data, Sampling);
+        Expect(10, data with { Ground = 7 }, Sampling);
+        Expect(11, data with { Ground = 7, Level = 4 }, Sampling);
+        Expect(12, null, Waiting);
+        Expect(13, data with { Scale = float.NaN }, Waiting);
+        window.Event("pop-ok");
+        Expect(14, data, Invalid);
+        foreach (bool popFirst in new[] { true, false })
+        {
+            window.Reset();
+            window.Event(popFirst ? "pop-ok" : "loaded-save");
+            Expect(15, data, Waiting);
+            window.Event(popFirst ? "loaded-save" : "pop-ok");
+            Expect(16, data, Sampling);
+            Expect(17, data, StableRestore);
+            window.Event("pop-failed");
+            Expect(18, data, Invalid);
+            window.Reset();
+            Expect(19, data, Waiting);
+            window.Event("loaded-save");
+            Expect(20, data, Waiting);
+            window.Event(popFirst ? "pop-ok" : "loaded-save");
+            window.Event("pop-ok");
+            Expect(21, data, Invalid);
+            window.Reset();
+            window.Event("pop-failed");
+            window.Event(popFirst ? "loaded-save" : "loaded-new");
+            Expect(22, data, Invalid);
+        }
+        Console.WriteLine("Level sampling: new, restore in either order, registry, terrain, frame gaps, failure and reset passed");
+    }
+}

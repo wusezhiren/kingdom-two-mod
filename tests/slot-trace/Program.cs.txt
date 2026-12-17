@@ -14,6 +14,7 @@ if (args is ["--slot-windows", var path])
     return;
 }
 
+LevelWindowTests.Run();
 TestNetworkContext();
 TestTargetRows();
 TestApplyDifficulty();

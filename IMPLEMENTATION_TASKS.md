@@ -4,6 +4,10 @@
 
 ## 需求验收总表｜2026-12-17
 
+### 关卡时间线与连续帧判定｜2026-12-17 15:14
+
+- Steam build 27444405，`29EB932F` / `round-2dd7ec6612904062a5b2a71687090f59`，PID 18736。[关卡观测](docs/campaigns/verification.md#原版文件名与关卡观测) 16 个 Postfix 安装、两条隔离场景路线共 18 站、8 次返航和两次故障回滚通过，正常退出并恢复安装，非日志差异 0，逐槽 10/10 与共享字段无变化。`tests/slot-trace/verify.ps1` 全部通过，含加载与恢复正反序、重复事件、采样断帧和注册表变化。实机本轮停留在启动页，尚无活动关卡事件。
+
 ### 原生主对象扩展：科技、雕像、贤者和坐骑｜2026-12-17 14:41
 
 - Steam build 27444405，`5498E053` / `round-85bf1f7f9b57488b9f06854c5c909471`，PID 15328。扩展停用副本主对象清单，包含两类科技的 `PayableUpgradeData.cooldown`、四类雕像的 `CRPCStamp`、六类贤者的 `CabinData` 与火贤者附加 `PersistentMultiRouterSaveData`、五类坐骑的 `SteedSpawnData`，并保留狮鹫的 `GriffinAnimHelperData`。两条路线各 39 个主对象，放置、反序原生 ID 读回、重建和返航均通过。此轮仅导出第二路线的 WorldData。[对象适配记录](docs/campaigns/adapters.md#原生-id-与-objectdata)
@@ -34,7 +38,7 @@
 
 ### 五岛主子对象与原版组件读回｜2026-12-17 13:24
 
-- Steam build 27444405，`-p:IslandSceneDrill=true -p:BlockRestoreDrillOnly=true`，`92FD9F90` / `round-c07077213fdb4207bcc357fde448944c`，PID 6852。[主对象适配](src/Adapters/PrimaryBlockReader.cs)区分地块、草、地砖、难民和玩法主对象；[子对象清单](src/Campaigns/BlockInventory.cs)核对位置、类型、路径、状态和开箱进度。五岛 15 个营地、2 个商人生成器、5 个宝箱，放置 22 / 重建 22 / 模拟开箱后返航 17，十次内嵌读回通过。商人和宝箱原生 `ApplyData` 后核对实际字段及 `RetrieveData`，组件类型及边界见[适配文档](docs/campaigns/adapters.md)。测试用 `uniqueID` 并非游戏注册 ID，未触发真实开箱、生成商人或自动存档。
+- Steam build 27444405，`-p:IslandSceneDrill=true -p:BlockRestoreDrillOnly=true`，`92FD9F90` / `round-c07077213fdb4207bcc357fde448944c`，PID 6852。[主对象适配](src/Adapters/PrimaryBlockReader.cs)区分地块、草、地砖、难民和玩法主对象；[子对象清单](src/Campaigns/BlockInventory.cs)核对位置、类型、路径、状态和开箱进度。五岛共 15 个难民营（每岛 3 个）、2 个商人生成器、5 个宝箱，放置 22 / 重建 22 / 模拟开箱后返航 17，十次内嵌读回通过。商人和宝箱原生 `ApplyData` 后核对实际字段及 `RetrieveData`，组件类型及边界见[适配文档](docs/campaigns/adapters.md)。测试用 `uniqueID` 并非游戏注册 ID，未触发真实开箱、生成商人或自动存档。
 - 证据根 `%TEMP%/opencode/ktc-menu-trial-1217/`：`382F575C` / `round-40d5b564d3c74f3b81dc02e041b1dd73` 确认三个主组件均 `CreateObject` 且 `serializeComponents=false`；`1B5EFB93` / `round-83730ade687e4c32966919182f1104e3` 停用宝箱 `chest-apply` 抛 `Il2CppException`；`8C4C4605` / `round-8872573cd2cf4de09213ff78b58e7cf0` 补齐停用副本引用后通过。上述三轮和最终轮正常退出，DLL 与配置恢复，十槽及共享字段无变更，非日志差异 0。选档列表可见性待验。
 - 常规 Release `5BBE5148`，`tests/slot-trace/verify.ps1` 完整通过，含两路线 × 五岛的漏项、路径改变、错误偏移、数量错误、商人状态回退、大小写不同的移除键拒绝；`tests/first-slot-file-backup` 38 场景、`tests/five-island-resume` 五档及 `node tests/first-slot-recovery/scale.mjs --campaign-tests` 通过。正式写入仍禁用。
 
