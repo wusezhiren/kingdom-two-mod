@@ -6,7 +6,8 @@
 
 ### 原生主对象扩展：科技、雕像、贤者和坐骑｜2026-12-17 14:41
 
-- Steam build 27444405，`5498E053` / `round-85bf1f7f9b57488b9f06854c5c909471`，PID 15328。扩展停用副本主对象清单：两类科技的 `PayableUpgradeData.cooldown`、四类雕像的 `CRPCStamp`、六类贤者的 `CabinData` 与火贤者附加 `PersistentMultiRouterSaveData`、五类坐骑的 `SteedSpawnData`，并保留狮鹫的 `GriffinAnimHelperData`。两路线共 39 个主对象，放置、反序原生 ID 读回、重建和返航均通过；第二路线跨进程 WorldData 轮也通过，5 岛共重建 34 个、拾取余下 14 颗奖励。正常退出、安装恢复、十槽与共享字段审计通过，非日志差异 0。[对象适配记录](docs/campaigns/adapters.md#原生-id-与-objectdata)
+- Steam build 27444405，`5498E053` / `round-85bf1f7f9b57488b9f06854c5c909471`，PID 15328。扩展停用副本主对象清单，包含两类科技的 `PayableUpgradeData.cooldown`、四类雕像的 `CRPCStamp`、六类贤者的 `CabinData` 与火贤者附加 `PersistentMultiRouterSaveData`、五类坐骑的 `SteedSpawnData`，并保留狮鹫的 `GriffinAnimHelperData`。两条路线各 39 个主对象，放置、反序原生 ID 读回、重建和返航均通过。此轮仅导出第二路线的 WorldData。[对象适配记录](docs/campaigns/adapters.md#原生-id-与-objectdata)
+- 14:49 独立重启验收 `round-853c9b64f68d4d37af6859a7c9eb9ef9`，PID 18740。相同 DLL 读回前一进程的 `world-fixture.json`（SHA-256 `0E6898F6211D2FB0F9E9668B4A2175B08128354AB38F0FA625716F15920B99AA`）。`after/logs/LogOutput.log` 第 79 行确认五岛重建 34 个对象，拾取余下 14 颗，重复 0，结算为模拟事件。两轮均正常退出、安装恢复、十槽与共享字段审计通过，非日志差异 0。
 - `E26C6333`、`D01D8C47` 先用于定位组件：三头犬和普通门直接构造 `ObjectData` 会抛异常，未将它们标记为已支持；本轮仅提交已通过的对象类型。实际付款、激活、任务状态和活动世界仍待验。
 
 ### 普通战役文件名表与观测安装｜2026-12-17 14:28
