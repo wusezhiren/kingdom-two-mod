@@ -43,6 +43,9 @@ public sealed class Phase0ProbeDriver : MonoBehaviour
     public void Update()
     {
         var log = Volatile.Read(ref _log);
+#if PROFILE_DRILL
+        if (log != null) ProfileDrill.Tick();
+#endif
 #if LEVEL_OBSERVATION
         if (log != null) CampaignProbePatches.SampleLevel();
 #endif

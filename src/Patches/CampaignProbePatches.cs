@@ -547,11 +547,16 @@ internal static partial class CampaignProbePatches
         Observe(session, state, "SaveDataPanel.Setup", () => ReadSlotPanel(__instance, __0));
     }
 
-#if NATIVE_SLOT_DRILL
+#if NATIVE_SLOT_DRILL || PROFILE_DRILL
     internal static bool MatchesSetup(UI.SaveSlotsMenu owner, SaveDataPanel panel, int index) =>
         owner != null && panel != null && panel.parentMenu?.Pointer == owner.Pointer &&
         panel._slotIndex == index && Volatile.Read(ref _session)?.SetupArgs.Find(
             panel.Pointer, owner.Pointer, panel.GetInstanceID()) == index;
+#endif
+
+#if PROFILE_DRILL
+    internal static long MenuBatch(UI.SaveSlotsMenu menu) =>
+        Volatile.Read(ref _session)?.SetupArgs.BeginSample(menu.Pointer) ?? 0;
 #endif
 
     internal static string ReadSlotMenu(UI.SaveSlotsMenu menu, ref int remainingPanels)

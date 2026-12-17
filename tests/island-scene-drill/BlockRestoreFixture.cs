@@ -150,7 +150,10 @@ internal sealed partial class IslandSceneDrill
             stage = "block-preflight";
             if (!BlockInventory.Matches(layout, owner.RunId, island, game.At(island).BonusReleased,
                 source, observed.Select(p => p.Row).ToArray(), edges, 0, obstacles)) throw new InvalidDataException();
-            return CaptureNative(observed, root.transform);
+            return CaptureNative(observed, root.transform, binding => {
+                ApplyAndCheck(binding);
+                return obj => CheckComponents(binding.Row, obj);
+            });
         }
         finally
         {
@@ -160,7 +163,8 @@ internal sealed partial class IslandSceneDrill
     }
 
     // Synchronous and menu-only. Never yield, touch a campaign, or register into the live tables.
-    private Dictionary<string, ObjectData> CaptureNative(List<Binding> bindings, Transform origin)
+    private Dictionary<string, ObjectData> CaptureNative(List<Binding> bindings, Transform origin,
+        Func<Binding, Action<ObjectData>> prepare)
     {
         stage = "object-isolate";
         if (Level.isGenerating || IslandSaveData.poppingObjectsToScene || IslandSaveData.isSavingGame ||
@@ -174,10 +178,11 @@ internal sealed partial class IslandSceneDrill
             IslandSaveData.registeredPersistents = new();
             IslandSaveData.idsByObject = new();
             IslandSaveData.objectsByID = new();
-            foreach (var (row, child) in bindings)
+            foreach (var binding in bindings)
             {
+                var (row, child) = binding;
                 stage = "block-apply-" + row.Site.Item;
-                ApplyAndCheck(new(row, child));
+                var check = prepare(binding);
                 stage = "object-cache-" + row.Site.Item;
                 // ObjectData stores immediate-parent coordinates. A LevelBlock is not a Persistent parent.
                 var before = child.transform.position;
@@ -199,7 +204,7 @@ internal sealed partial class IslandSceneDrill
                     obj.mode != PersistMode.CreateObject || !string.IsNullOrEmpty(obj.parentObject?.linkedObjectID))
                     throw new InvalidDataException();
                 stage = "object-data-" + row.Site.Item;
-                CheckComponents(row, obj);
+                check(obj);
                 result.Add(row.Site.Key, obj);
             }
             if (IslandSaveData.registeredPersistents.Count != result.Count || IslandSaveData.idsByObject.Count != result.Count ||

@@ -23,6 +23,7 @@ var p = new Progress(Technology.Wood, owner.CursedBaseline);
 var start = Start(owner, 1, p);
 var initial = start.Capture();
 LayoutBaseline.Verify(owner, p);
+TerrainTests.Run(start);
 BackfillTests.Run(start, owner);
 var timed = start.SailAt(owner, 1, 2, true, Outcome.Arrived, 10, 11, out var firstInterval);
 Check(firstInterval == null, "no first visit decay");

@@ -1,4 +1,4 @@
-// node tests/first-slot-recovery/scale.mjs 0 [main-1213|round-<id>] | --campaign-tests (Node 24, offline only)
+// node tests/first-slot-recovery/scale.mjs 0 [main-1213|round-<id>] | --campaign-tests | --profile round-<id> (Node 24, offline only)
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -266,6 +266,83 @@ function checkStartup(path, mode) {
   assert.deepEqual(JSON.parse(report), { matches: true, writeAllowed: false });
 }
 
+// Verify a completed private launch independently of the Unity JSON reader. No live paths.
+function profile(round) {
+  assert(/^round-[a-f0-9]{32}$/.test(round));
+  const folder = (...parts) => {
+    let dir = tmpdir();
+    for (const part of parts) {
+      dir = join(dir, part);
+      assert(lstatSync(dir).isDirectory());
+    }
+    return dir;
+  };
+  const file = (name, ...parts) => {
+    const path = join(folder('opencode', 'ktc-menu-trial-1217', round, ...parts), name);
+    const stat = lstatSync(path);
+    assert(stat.isFile() && stat.nlink === 1 && stat.size > 0 && stat.size <= 16 << 20);
+    return path;
+  };
+  const name = 'global-v35';
+  const before = file(name, 'before', 'saves', 'Release'), after = file(name, 'after', 'saves', 'Release');
+  const path = file(name, 'input');
+  assert.deepEqual(readdirSync(folder('opencode', 'ktc-menu-trial-1217', round, 'input')), [name]);
+  const original = split(readFileSync(before)), seed = split(readFileSync(path));
+  const restored = !seed.entry.equals(original.entry);
+  compare(before, after, []);
+  compare(before, path, restored ? [0] : []);
+  checkStartup(before, 'selector');
+  checkStartup(path, restored ? 'main' : 'selector');
+  if (restored) {
+    const donor = readFileSync(file('donor.gz'));
+    const inventory = mainInventory(folder('kingdom-two-mod-flow-20261213-025600-24aa2f6b'));
+    assert.equal(hash(donor), new Map(inventory).get(name));
+    const first = split(donor).entry;
+    assert(seed.entry.equals(first) && original.prefix.equals(seed.prefix) && original.suffix.equals(seed.suffix));
+    checkSplice(original.bytes, seed.bytes, original.entry, first);
+    checkSplice(seed.bytes, original.bytes, first, original.entry);
+  } else assert(seed.bytes.equals(original.bytes));
+  const data = JSON.parse(seed.bytes);
+  const key = row => [row.realStartDateTime, row.biomeIndex, row.challengeId].join(':');
+  assert(data._currentCampaign === 0 && new Set(data.campaigns.map(key)).size === 10);
+  assert(restored === (key(data.campaigns[0]) !== key(JSON.parse(original.entry))));
+  const log = readFileSync(file('LogOutput.log', 'after', 'logs'), 'utf8');
+  const events = readFileSync(file('events.txt'), 'utf8');
+  const candidate = hash(readFileSync(file('candidate.dll'))).toUpperCase();
+  for (const marker of [`deployed ${candidate}`, 'Steam parent verified count=1', 'close complete',
+    'restoreDll verified', 'restoreConfig verified', 'nonlog diff rows: 0', 'auditRound verified',
+    `finished: profile startup=${restored ? 'main' : 'selector'} sibling audit passed`]) assert(events.includes(marker));
+  assert.deepEqual(readdirSync(folder('opencode', 'ktc-menu-trial-1217', round, 'empty')), []);
+  assert.deepEqual(readdirSync(folder('opencode', 'ktc-menu-trial-1217', round, 'output')), []);
+  for (const text of [`Profile drill installed routes=6 restore=${restored ? 'True' : 'False'} private=true`,
+    'owner verification passed: targets=20;',
+    'Profile drill route=load global=True output=False',
+    'Profile drill IO PASS routes=6 inputStable=true outputVerified=true bypass=0',
+    'Profile drill paired rows=10 distinct=10 activeFirst=true inputStable=true agentStable=true'])
+    assert(log.split(text).length === 2);
+  assert(!/Profile drill failed|Exception|\[Error|installation failed|Profile drill route=.*output=True/.test(log));
+  if (restored) {
+    assert(log.includes('event=loaded-save') && log.includes('program=RunningGame;'));
+    assert(!/event=(?:pop-failed|loaded-new)|window=Invalid/.test(log));
+    const steps = [...log.matchAll(/Profile drill menu step=(\d+) target=(\d+) revision=(\d+) batch=(\d+) visible=(\d+)/g)];
+    assert.deepEqual(steps.map(m => +m[2]), [0, 2, 4, 6, 8, 9, 0]);
+    let covered = 0;
+    for (const [i, step] of steps.entries()) {
+      assert(+step[1] === i && step[3] === steps[0][3] && step[4] === steps[0][4] && +step[4] > 0);
+      assert(+step[5] < 1024 && (+step[5] & (1 << +step[2])));
+      covered |= +step[5];
+    }
+    assert(covered === 1023 && log.includes('Profile drill menu PASS labels=10 selected=0 confirmed=false'));
+    const trace = fileURLToPath(new URL('../slot-trace/bin/Release/net8.0/SlotTrace.Tests.dll', import.meta.url));
+    const windows = execFileSync(process.env.DOTNET || 'dotnet', [trace, '--slot-windows', file('LogOutput.log', 'after', 'logs')],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split(/\r?\n/).map(line => JSON.parse(line));
+    assert(windows.pop().changedWindowsWithAllIndices > 0);
+    assert(windows.some(w => w.missing.length === 0 && w.frames.every(f =>
+      f.Revision === +steps[0][3] && f.Batch === +steps[0][4])));
+  } else assert(log.includes('Five-island carousel screen=BiomeSelect ') && !log.includes('Profile drill menu '));
+  console.log(`PASS private ${restored ? 'restore' : 'selector'}: input, 10 ordered identities, exact siblings and live audit`);
+}
+
 // Optional full-directory integration: accept only a captured, pre-launch fixture under TEMP.
 // No simulator or recovery call receives a path inside the evidence directory.
 function fromSnapshot(dir, run, round) {
@@ -513,7 +590,9 @@ function drill(dir, index, run, round, native = false) {
 
 try {
   const [, , index, round] = process.argv;
-  if (index === '--restart-pair' && process.argv.length === 5) {
+  if (index === '--profile' && process.argv.length === 4) {
+    profile(round);
+  } else if (index === '--restart-pair' && process.argv.length === 5) {
     isolated(dir => restartPair(dir, round, process.argv[4]));
     console.log('PASS paired Steam drills: distinct PIDs, same DLL, backup, receipt, progress, 9 detached windows and live baseline');
   } else if (index === '--native-copy' && process.argv.length === 4) {
@@ -535,6 +614,6 @@ try {
     console.log('PASS restore: decompressed bytes identical, audit clean, replay rejected, cleanup complete');
   }
 } catch {
-  console.error('Offline drill failed (expected 0 [snapshot], --native-copy round-<id>, --restart-pair round-<id> round-<id> or --campaign-tests)');
+  console.error('Offline drill failed (expected 0 [snapshot], --profile round-<id>, --native-copy round-<id>, --restart-pair round-<id> round-<id> or --campaign-tests)');
   process.exitCode = 1;
 }

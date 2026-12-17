@@ -30,6 +30,10 @@ public sealed class Plugin : BasePlugin
             _harmony = new Harmony(PluginInfo.PLUGIN_GUID + ".phase0.campaign-probe");
             var observeSaves = Config.Bind("Diagnostics", "EnableSaveObservation", false,
                 "Observe save events without initiating saves. Disabled by default.").Value;
+#if PROFILE_DRILL
+            ProfileDrill.Install(Log);
+            observeSaves = true;
+#endif
             CampaignProbePatches.Install(_harmony, Log, observeSaves);
             _driver = AddComponent<Phase0ProbeDriver>();
             if (_driver == null) throw new InvalidOperationException("Phase 0 observer component unavailable.");

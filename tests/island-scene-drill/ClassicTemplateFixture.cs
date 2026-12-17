@@ -51,7 +51,9 @@ internal sealed partial class IslandSceneDrill
         if (!new TemplateRegistry().TryMeasure(layout, states, out var restored, out _) ||
             !B.TryPlan(layout, edges, 0, occupied, restored, out var repeat) || repeat.Length != 0) throw new InvalidDataException();
         log.LogInfo("Template drill PASS native=3 planned=5 repeat=0 syntheticTerrain=true");
-#if BLOCK_RESTORE_DRILL_ONLY
+#if BLOCK_RESTORE_DRILL_ONLY && GATE_PUZZLE_DRILL
+        CheckGateAndPuzzle(game, edges, occupied);
+#elif BLOCK_RESTORE_DRILL_ONLY
         CheckBlockRestore(game, edges, occupied);
 #endif
     }

@@ -22,22 +22,32 @@ internal static class PlacementPlanner
 
     internal enum EdgeSpace { Unknown, Level, World }
 
-    // GroundCollider.bounds 是世界坐标；_levelEdges 的空间须由场景观测确认。
+    // GroundCollider.bounds 是世界坐标；levelWidth 按关卡局部宽度裁剪。
     internal readonly record struct Frame(float Origin, float Scale)
     {
+        internal bool Valid => float.IsFinite(Origin) && float.IsFinite(Scale) && Scale > 0;
         internal Span ToLocal(Span world) => new((world.Left - Origin) / Scale, (world.Right - Origin) / Scale);
 
         internal bool TryEdges(Span groundWorld, float width, Span edges, EdgeSpace space, out Span result)
         {
             result = default;
-            if (!float.IsFinite(Origin) || !float.IsFinite(Scale) || Scale <= 0 || !groundWorld.Valid ||
-                !edges.Valid || !float.IsFinite(width) || width <= 0 || space is not (EdgeSpace.Level or EdgeSpace.World))
+            if (!Valid || !groundWorld.Valid || !edges.Valid || !float.IsFinite(width) || width <= 0 ||
+                space is not (EdgeSpace.Unknown or EdgeSpace.Level or EdgeSpace.World))
                 return false;
             var ground = ToLocal(groundWorld);
-            if (space == EdgeSpace.World) edges = ToLocal(edges);
-            if (!ground.Valid || !edges.Valid) return false;
-            var clipped = new Span(MathF.Max(-width / 2, MathF.Max(ground.Left, edges.Left)),
-                                   MathF.Min( width / 2, MathF.Min(ground.Right, edges.Right)));
+            if (!ground.Valid) return false;
+            Span Clip(Span range) => new(MathF.Max(-width / 2, MathF.Max(ground.Left, range.Left)),
+                                        MathF.Min( width / 2, MathF.Min(ground.Right, range.Right)));
+            var clipped = Clip(edges);
+            if (space != EdgeSpace.Level)
+            {
+                var converted = ToLocal(edges);
+                if (!converted.Valid) return false;
+                var worldClipped = Clip(converted);
+                // 未认证时两种解释必须给出完全相同的可用区；不能择优、取交集或只用有效的一种。
+                if (space == EdgeSpace.Unknown && clipped != worldClipped) return false;
+                clipped = worldClipped;
+            }
             if (clipped.Left >= 0 || clipped.Right <= 0 || clipped.Right - clipped.Left < 100) return false;
             result = clipped;
             return true;

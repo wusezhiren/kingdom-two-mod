@@ -25,6 +25,18 @@
     <DefineConstants Condition="'$(DecayDrillOnly)' == 'true'">$(DefineConstants);AUTO_SCENE_DRILL;MAP_DRILL_ONLY;DECAY_DRILL_ONLY</DefineConstants>
     <OutputPath>bin/IslandSceneDrill/$(Configuration)/</OutputPath>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(ProfileDrill)' == 'true'">
+    <LevelObservation>true</LevelObservation>
+    <DefineConstants>$(DefineConstants);PROFILE_DRILL</DefineConstants>
+    <OutputPath>bin/ProfileDrill/$(Configuration)/</OutputPath>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ProfileDrill)' == 'true'">
+    <Compile Include="tests/profile-drill/*.cs;src/Models/FirstSlotSpliceVerifier.cs" />
+  </ItemGroup>
+  <Target Name="CheckProfileDrill" BeforeTargets="CoreCompile" Condition="'$(ProfileDrill)' == 'true'">
+    <Error Condition="'$(NativeSlotDrill)' == 'true' Or '$(IslandSceneDrill)' == 'true'"
+           Text="ProfileDrill requires its own Filer routing and cannot share a process with other drills." />
+  </Target>
   <PropertyGroup Condition="'$(LevelObservation)' == 'true'">
     <DefineConstants>$(DefineConstants);LEVEL_OBSERVATION</DefineConstants>
   </PropertyGroup>

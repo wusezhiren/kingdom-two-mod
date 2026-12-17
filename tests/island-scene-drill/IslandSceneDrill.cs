@@ -215,7 +215,7 @@ internal sealed partial class IslandSceneDrill : IDisposable
         return Util.CompressData(JsonUtility.ToJson(campaign, false));
     }
 
-    private IslandSaveData Read(byte[] bytes, int island, int count)
+    private static IslandSaveData DecodeIsland(byte[] bytes, int island, int count)
     {
         using var stream = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
@@ -225,6 +225,12 @@ internal sealed partial class IslandSceneDrill : IDisposable
         if (data == null || data.land != island - 1 || data.savedWithRevisions.Count == 0 || !data.ValidateSavedWithRevisions() ||
             data.objects.Count != count || data._levelEdges.min != -200 || data._levelEdges.max != 200)
             throw new InvalidDataException();
+        return data;
+    }
+
+    private IslandSaveData Read(byte[] bytes, int island, int count)
+    {
+        var data = DecodeIsland(bytes, island, count);
         var ids = new HashSet<string>();
         for (int i = 0; i < count; i++)
         {

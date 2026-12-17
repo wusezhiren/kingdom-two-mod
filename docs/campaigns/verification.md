@@ -12,6 +12,20 @@
 
 从 `074B0C2E` 起，`ReadSlotMenu` 同时输出 `selectionRevision` 和 `panelBatch`。同一批次内才合并完整可见的标签；菜单实例改变或任何 `SaveDataPanel.Setup` 都分批，读取中途变化则整帧作废。新版审计不接受缺批次的旧日志。离线通过不证明原版自然列表已经实测；副本窗口仍单独检查。
 
+## 临时完整档案与原生 I/O
+
+`-p:ProfileDrill=true` 只用于受控 Steam 轮次。[ProfileFixture](../../tests/profile-drill/ProfileFixture.cs) 只接受 `%TEMP%/opencode/ktc-menu-trial-1217/profile-drill.txt` 中的轮次号（GUID N 格式）和启动前快照 SHA-256，可追加已核验旧备份 SHA-256。只接受五分钟内的新指令，输入取自该轮 `before/saves/Release/global-v35` 和可选的 `donor.gz`。后一模式只替换快照 `campaigns[0]` 的原始 UTF-8，十项身份须唯一，选中普通战役首项，当前岛须有修订和对象。这个测试输入只表示载入原版世界。
+
+外部启动器核对 Steam 版本、插件/配置基线和现有文件清单，保持正式存档只读共享锁，退出后还原安装并逐槽及共享字段审计。未通过选择页验证的构建不能进行恢复轮次。`node tests/first-slot-recovery/scale.mjs --profile round-<32位小写十六进制>` 独立复核已结束的轮次，要求保存诊断与关卡共 20 个目标、十项按序配对、私有临时文件清理、正常退出、正式档案语义无变化。恢复轮次还校验旧清单、首项原始字节、双向替换，以及同批次的原版菜单心跳。
+
+[ProfileDrill](../../tests/profile-drill/ProfileDrill.cs) 在 `MoveNext` 首次执行前替换单个迭代器的接收者；异步请求转发到独立写入端。全局 `Filer.agent` 与其目录只读。空文件名、无载荷、状态 `int.MaxValue` 的初始化调用每类只抑制一次。常规读取只走 `input`，写入只走 `output`，缺失不回退。第三个空目录供 [私有读写测试](../../tests/profile-drill/ProfileIo.cs) 检查漏拦截，跨越 8192 字节分块边界；读取后显式关闭原生流。此 interop 的 `Return<T>.value` 对值类型会二次装箱，测试只通过原生字段类型核验后的一次装箱读取。启动前临时指令、测试目录和安装步骤仅供专用构建使用。
+
+`ABB38E9F` 选择页通过独立审计。恢复轮次的 [ProfileMenu](../../tests/profile-drill/ProfileMenu.cs) 通过原版菜单读取七个窗口，十个标签各至少一次完整落在视口内。退出时 Unity 报 `Menu.OnDisable` 空引用，整轮未通过；必须在返回游戏后重新验收。轮次号、已核对的范围和后续步骤见[实施看板](../../IMPLEMENTATION_TASKS.md)。
+
+## 小门与三头犬停用副本
+
+用 `-c Gate-Puzzle-Drill -p:IslandSceneDrill=true -p:BlockRestoreDrillOnly=true` 单独编译 [GatePuzzleFixture](../../tests/island-scene-drill/GatePuzzleFixture.cs)。在隔离注册表中检查普通关闭小门的生命值、队列和门状态，以及三头犬的谜题柱顺序、支付引用和未解谜状态。通过条件是两类都完成原生捕获、压缩读回、按 ID 匹配及重建，最终出现 `Inactive probe complete`。若出现 `Inactive probe blocked`，按 `stage` 定位。当前仅编译通过，未计入两条路线各 39 个已验主对象。
+
 ## 原版文件名与关卡观测
 
 `-p:IslandSceneDrill=true -p:AutoSceneDrill=true -p:LevelObservation=true` 在菜单调用 [IslandFileTable](../../src/Adapters/IslandFileTable.cs)，只读原版已填充的 `fileProps`。核对版本、共享名和普通战役 `GetFilePropsForLand(slot, land, 0)`；槽号 0–9、岛号 0–10 正反序都须精确符合 `island-v35-c{slot}-l{land}`，表实例、版本和数量稳定。11 是文件表范围。副本写入测试在准备和提交时均须通过此检查。不能凭文件名推断 UI 映射或保存请求身份。
