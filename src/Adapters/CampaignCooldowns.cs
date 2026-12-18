@@ -4,7 +4,7 @@ using ItemHost = Rulers.ItemBasedRulerAbility;
 
 namespace KingdomThreeIslands.Adapters;
 
-// The test island used Time.timeSinceLevelLoad for all three activation timestamps.
+// RulerAbility timestamps reset on load. ItemOfPower and SteedAbility use Time.time.
 // Keep no native references across samples, including dismounts and split-screen transitions.
 internal static class CampaignCooldowns
 {
@@ -14,7 +14,8 @@ internal static class CampaignCooldowns
 
     private static Slot Sample(string key, string name, float total, float next, float now)
     {
-        if (!float.IsFinite(total) || total < 0 || !float.IsFinite(next)) return Empty(key);
+        if (!float.IsFinite(total) || total < 0 || !float.IsFinite(next) ||
+            !float.IsFinite(now) || now < 0) return Empty(key);
         float remaining = Math.Max(0, next - now);
         float progress = total > 0 ? Math.Clamp(1 - remaining / total, 0, 1) : remaining > 0 ? 0 : 1;
         return new(key, name, remaining, progress, true);
@@ -26,12 +27,19 @@ internal static class CampaignCooldowns
         try
         {
             if (p == null || !p.isActiveAndEnabled) return [q, w, e];
-            float now = Time.timeSinceLevelLoad;
-            if (!float.IsFinite(now) || now < 0) return [q, w, e];
+            float levelTime = Time.timeSinceLevelLoad;
+            float now = Time.time;
             int scene = p.gameObject.scene.handle;
             bool Live(Behaviour b) => b != null && b.isActiveAndEnabled && b.gameObject.scene.handle == scene;
             var rider = p._activeRider;
             var mount = p._steed;
+            ItemHost? sampledHost = null;
+            ItemOfPower? sampledItem = null;
+            Item sampledType = Item.None;
+            bool ItemBound(ItemHost host, ItemOfPower item, Item type) =>
+                Live(host) && Live(rider) && Live(item) && host._player_k__BackingField == p &&
+                host._rider == rider && host._itemOfPower == item && item._player == p &&
+                host._CurrentItemType_k__BackingField == type && item.itemType == type;
             if (Live(rider))
             {
                 RulerAbility? ruler = null;
@@ -64,15 +72,28 @@ internal static class CampaignCooldowns
                         "ZangetsuRulerAbility" => "战吼", "AlfredRulerAbility" => "幻象",
                         _ => "君主"
                     };
-                    q = Sample("Q", name, ruler.cooldown, ruler.nextActivationTime, now);
+                    q = Sample("Q", name, ruler.cooldown, ruler.nextActivationTime, levelTime);
                 }
                 if (host != null && !multipleE)
                 {
                     var item = host._itemOfPower;
-                    if (Live(item) && item._player == p && host._CurrentItemType_k__BackingField == item.itemType &&
-                        ItemName(item.itemType) is string name)
-                        e = Sample("E", name, item._itemCooldown > 0 ? item._itemCooldown : host.cooldown,
-                            item._nextActivationTime, now);
+                    if (Live(item))
+                    {
+                        Item type = item.itemType;
+                        if (ItemName(type) is string name && ItemBound(host, item, type))
+                        {
+                            // Every shipped item declares its own positive duration. The
+                            // host's inherited ruler timer belongs to a different ability.
+                            float total = item._itemCooldown, next = item._nextActivationTime;
+                            if (total > 0 && next >= 0)
+                            {
+                                e = Sample("E", name, total, next, now);
+                                sampledHost = host;
+                                sampledItem = item;
+                                sampledType = type;
+                            }
+                        }
+                    }
                 }
             }
             if (Live(mount) && mount._Rider_k__BackingField == p)
@@ -92,7 +113,11 @@ internal static class CampaignCooldowns
                     break;
                 }
             }
-            if (Live(p) && p._activeRider == rider && p._steed == mount) return [q, w, e];
+            if (Live(p) && p._activeRider == rider && p._steed == mount)
+            {
+                if (e.Equipped && !ItemBound(sampledHost!, sampledItem!, sampledType)) e = Empty("E");
+                return [q, w, e];
+            }
         }
         catch (Exception) { /* A destroyed component invalidates only this player's sample. */ }
         return [Empty("Q"), Empty("W"), Empty("E")];

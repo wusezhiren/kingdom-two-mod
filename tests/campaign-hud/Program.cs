@@ -37,8 +37,8 @@ foreach (bool split in new[] { false, true })
 {
     var size = V.Fit(width, height, split);
     Check(size.Scale > 0 && size.Rows is >= 3 and <= 6);
-    Check((2 * V.Inset + V.Width + V.Marker) * size.Scale < width);
-    Check((10 + V.Top + size.Rows * V.Line + V.Bottom) * size.Scale <= size.Height);
+    Check((V.MapLeft + V.Marker) * size.Scale < width - (V.Inset + V.Marker) * size.Scale);
+    Check((10 + Math.Max(V.StatusRows + 1, size.Rows) * V.Line + V.Bottom) * size.Scale <= size.Height);
     Check(size.Height * (split ? 2 : 1) <= height);
 }
 Console.WriteLine("PASS HUD controls, split player distances, paging, stale points and viewport bounds");

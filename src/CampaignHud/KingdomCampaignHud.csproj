@@ -2,15 +2,18 @@
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
     <NuGetAudit>false</NuGetAudit>
-    <GameDir Condition="'$(GameDir)' == ''">C:/Program Files (x86)/Steam/steamapps/common/Kingdom Two Crowns</GameDir>
-    <CoreDir>$(GameDir)/BepInEx/core</CoreDir>
-    <InteropDir>$(GameDir)/BepInEx/interop</InteropDir>
+    <GameDir Condition="'$(GameDir)' == '' And '$(OS)' == 'Windows_NT'">$(MSBuildProgramFiles32)/Steam/steamapps/common/Kingdom Two Crowns</GameDir>
+    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.steam/steam/steamapps/common/Kingdom Two Crowns</GameDir>
+    <BepInExCoreDir Condition="'$(BepInExCoreDir)' == ''">$(GameDir)/BepInEx/core</BepInExCoreDir>
+    <InteropDir Condition="'$(InteropDir)' == ''">$(GameDir)/BepInEx/interop</InteropDir>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Adapters/CampaignHudContext.cs;../Adapters/CampaignPopulation.cs;../Adapters/CampaignLandmarks.cs" />
     <Compile Include="../Adapters/CampaignCooldowns.cs" />
     <Compile Include="../Adapters/CampaignHudDevice.cs" />
-    <Reference Include="$(CoreDir)/BepInEx.Core.dll;$(CoreDir)/BepInEx.Unity.IL2CPP.dll;$(CoreDir)/Il2CppInterop.Runtime.dll" Private="false" />
+    <Compile Include="../Adapters/CampaignPlayerStatus.cs" />
+    <Compile Include="../Adapters/CampaignWalletStatus.cs" />
+    <Reference Include="$(BepInExCoreDir)/BepInEx.Core.dll;$(BepInExCoreDir)/BepInEx.Unity.IL2CPP.dll;$(BepInExCoreDir)/Il2CppInterop.Runtime.dll" Private="false" />
     <Reference Include="$(InteropDir)/Assembly-CSharp.dll;$(InteropDir)/Il2Cppmscorlib.dll;$(InteropDir)/UnityEngine.*.dll" Private="false" />
     <Reference Include="$(InteropDir)/Rewired_Core.dll" Private="false" />
   </ItemGroup>

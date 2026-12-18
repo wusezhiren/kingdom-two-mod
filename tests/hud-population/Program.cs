@@ -73,6 +73,40 @@ militiaman._damageable = null;
 Check(Unknown(), "missing life state");
 Object.Roles = [new Worker(0)];
 Check(Unknown(), "invalid game object identity");
+var cases = new (string Label, Func<int, Behaviour> NewRole, Func<Behaviour, Damageable> Health)[]
+{
+    ("平民", id => new Peasant(id), x => ((Resident)x)._damageable!),
+    ("工匠", id => new Worker(id), x => ((Resident)x)._damageable!),
+    ("农夫", id => new Farmer(id), x => ((Resident)x)._damageable!),
+    ("弓手", id => new Archer(id), x => ((Resident)x)._damageable!),
+    ("长矛", id => new Pikeman(id), x => ((Resident)x)._damageable!),
+    ("侍从及骑士", id => new Knight(id), x => ((Resident)x)._damageable!),
+    ("狂战", id => new Berserker(id), x => ((Berserker)x).damageable!),
+    ("民兵", id => new WarriorPeasant(id), x => ((Resident)x)._damageable!),
+    ("忍者", id => new Ninja(id), x => ((Resident)x)._damageable!),
+    ("标枪", id => new JavelinThrower(id), x => ((Resident)x)._damageable!),
+    ("马夫", id => new StableKeeper(id), x => ((StableKeeper)x).damageable!)
+};
+foreach (var (label, newRole, health) in cases)
+{
+    bool Show(int count, int persons)
+    {
+        var rows = CampaignPopulation.Read(7);
+        return rows[0].StartsWith($"本岛人口 {persons}  ", StringComparison.Ordinal) &&
+            string.Join("  ", rows).Split("  ").Contains($"{label} {count}");
+    }
+    var p = newRole(1);
+    var q = newRole(2);
+    Object.Roles = [p];
+    Check(Show(1, 1), $"{label}: assigned a role");
+    Object.Roles = [p, q, newRole(1)];
+    Check(Show(2, 2), $"{label}: count distinct residents once");
+    Object.Roles = [p, q];
+    health(p)._isDead_k__BackingField = true;
+    Check(Show(1, 1), $"{label}: defeated unit removed");
+    q.gameObject.scene = new(8);
+    Check(Show(0, 0), $"{label}: next scene is excluded");
+}
 Console.WriteLine($"PASS: {checks} population checks across roles, duplicates, other scenes, exceptions and transitions");
 
 namespace UnityEngine.SceneManagement

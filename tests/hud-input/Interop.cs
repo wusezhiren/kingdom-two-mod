@@ -29,6 +29,12 @@ namespace KingdomThreeIslands.Adapters
     {
         internal static bool IsGamepad(Player p) => p.Gamepad;
     }
+    internal static class CampaignPlayerStatus
+    {
+        internal readonly record struct Snapshot(string Wallet, string Mount);
+        internal struct MountSample { }
+        internal static Snapshot Read(Player? p, ref MountSample previous) => p?.Status ?? default;
+    }
     internal static class CampaignPopulation
     {
         internal static readonly List<int> Scans = [];
@@ -56,6 +62,7 @@ internal sealed class Player
 {
     internal bool Gamepad;
     internal KingdomThreeIslands.Adapters.CampaignCooldowns.Slot[] Skills = [];
+    internal KingdomThreeIslands.Adapters.CampaignPlayerStatus.Snapshot Status;
 }
 internal static class Level { internal static bool isGenerating; }
 internal static class ProgramDirector
@@ -106,6 +113,7 @@ namespace UnityEngine
     {
         internal static readonly List<Rect> Boxes = [];
         internal static readonly List<Rect> Bars = [];
+        internal static readonly List<Rect> Tracks = [];
         internal readonly record struct Draw(Rect Rect, string Text, Color Color, TextAnchor Align, int Size)
         {
             internal bool Shadow => Color is { r: 0, g: 0, b: 0 };
@@ -122,7 +130,7 @@ namespace UnityEngine
         {
             if (texture != Texture2D.whiteTexture || color.a <= 0 || rect.width <= 0 || rect.height <= 0)
                 throw new InvalidOperationException("invalid cooldown bar");
-            Bars.Add(rect);
+            (color.a < 1 ? Tracks : Bars).Add(rect);
         }
         internal static void Label(Rect rect, string value, GUIStyle? style)
         {

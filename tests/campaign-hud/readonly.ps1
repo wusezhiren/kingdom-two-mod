@@ -11,13 +11,64 @@ try {
     if ($hud.Name.Name -cne 'KingdomCampaignHud' -or $module.AssemblyReferences.Name -match 'Harmony|KingdomThreeIslands') {
         throw 'Check the standalone HUD and its references'
     }
+    $statusFields = @{
+        'Player' = @{
+            '_wallet_k__BackingField' = 'Wallet'
+            '_steed' = 'Steed'
+        }
+        'Wallet' = @{
+            '_playerRef' = 'Player'
+        }
+        'Steed' = @{
+            '_Rider_k__BackingField' = 'Player'
+            '_Stamina_k__BackingField' = 'System.Single'
+            '_tiredTimer' = 'System.Single'
+            '_puffActive' = 'System.Boolean'
+            'PuffThreshold' = 'System.Single'
+        }
+    }
+    $walletGetters = @{ 'get_Coins' = 0x0600A38C; 'get_Gems' = 0x0600A38E }
+    foreach ($name in $walletGetters.Keys) {
+        $getter = $game.MainModule.LookupToken([int]$walletGetters[$name])
+        if ($getter.DeclaringType.FullName -cne 'Wallet' -or $getter.Name -cne $name -or
+            !$getter.IsGetter -or $getter.IsStatic -or $getter.ReturnType.FullName -cne 'System.Int32' -or
+            $getter.Parameters.Count -ne 0) { throw "Reverify native wallet getter $name" }
+    }
+    foreach ($typeName in $statusFields.Keys) {
+        $type = $game.MainModule.GetType($typeName)
+        if (!$type) { throw "Missing native player status type $typeName" }
+        foreach ($field in $statusFields[$typeName].Keys) {
+            $property = @($type.Properties | Where-Object Name -CEQ $field)
+            if ($property.Count -ne 1 -or !$property[0].GetMethod.IsGetter -or
+                $property[0].GetMethod.Parameters.Count -ne 0 -or
+                $property[0].PropertyType.FullName -cne $statusFields[$typeName][$field]) {
+                throw "Review native status getter $typeName.$field"
+            }
+            $ops = @($property[0].GetMethod.Body.Instructions.Operand.Name)
+            if ('il2cpp_field_get_offset' -cnotin $ops -or 'il2cpp_runtime_invoke' -cin $ops) {
+                throw "Expected read-only field getter $typeName.$field"
+            }
+        }
+    }
+    $cooldownCalls = @($module.GetMemberReferences() | Where-Object {
+        $_.DeclaringType.Scope.Name -eq 'UnityEngine.CoreModule' -and
+        $_.DeclaringType.Name -eq 'Time' -and $_.Name -in 'get_time','get_timeSinceLevelLoad'
+    } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+    if (Compare-Object @('get_time','get_timeSinceLevelLoad') $cooldownCalls -CaseSensitive) {
+        throw 'Review ruler and DLC cooldown clock reads'
+    }
+    if ($module.GetTypeReferences() | Where-Object FullName -Like 'CurrencyMap*') {
+        throw 'The generic currency interop wrapper is not suitable for the HUD'
+    }
+    Write-Output 'PASS: concrete Wallet getters and direct mount/stamina field reads'
     # The one save-related symbol is a static loading flag, never a save object.
     foreach ($type in $module.GetTypeReferences()) {
         if ($type.FullName -match '^System\.IO\.|^System\.Net\.' -or
             ($type.Scope.Name -eq 'Assembly-CSharp' -and $type.FullName -match 'Biome|DLC|Campaign|Challenge|Save|Slot|Profile|Filer' -and
                 $type.FullName -cne 'IslandSaveData')) { throw "Unexpected HUD dependency $type" }
     }
-    $properties = 'ProgramDirector.get_state','Game.get_state','Game.get_InPlayableState','Level.get_isGenerating'
+    $properties = 'ProgramDirector.get_state','Game.get_state','Game.get_InPlayableState','Level.get_isGenerating',
+        'Wallet.get_Coins','Wallet.get_Gems'
     $reads = 0
     foreach ($ref in $module.GetMemberReferences() | Where-Object { $_.DeclaringType.Scope.Name -eq 'Assembly-CSharp' }) {
         $type = $game.MainModule.GetType($ref.DeclaringType.GetElementType().FullName)
@@ -73,7 +124,7 @@ try {
             throw "Unexpected Unity call $name"
         }
     }
-    Write-Output "PASS HUD assembly: $reads game getters, no campaign or save content references, checked Unity calls"
+    Write-Output "PASS HUD assembly: $reads game getters, per-player state and cooldown clocks, no save content references"
 } finally {
     $hud.Dispose()
     $game.Dispose()

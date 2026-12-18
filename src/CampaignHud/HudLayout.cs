@@ -4,15 +4,17 @@ internal sealed class HudLayout
 {
     internal readonly record struct Viewport(float Scale, int Rows, int Height)
     {
-        internal const int Width = 408, Top = 86, Line = 20;
-        internal const int Inset = 12, Marker = 212, Arrow = 24, Bottom = 72;
+        internal const int Width = 320, Line = 20, StatusRows = 6;
+        internal const int Inset = 12, Marker = 212, Arrow = 24, Bottom = 72, Gap = 16;
+        internal const int MapLeft = Inset + Width + Gap;
+        internal const int MinimumWidth = MapLeft + Marker * 2 + Gap + Inset;
         internal static Viewport Fit(int width, int height, bool split)
         {
             int h = split ? height / 2 : height;
             if (width <= 0 || h <= 0) return default;
             float scale = Math.Min(Math.Clamp(width / 1440f, .85f, 1.6f),
-                Math.Min(width / (Width + Marker + 3f * Inset), h / (Top + Line * 3 + Bottom + 24f)));
-            int rows = Math.Clamp((int)((h / scale - Top - Bottom - 24) / Line), 3, 6);
+                Math.Min(width / (float)MinimumWidth, h / (StatusRows * Line + Bottom + 24f)));
+            int rows = Math.Clamp((int)((h / scale - Bottom - 24) / Line), 3, 6);
             return new(scale, rows, h);
         }
     }

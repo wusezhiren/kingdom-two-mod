@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace UnityEngine
 {
-    internal static class Time { internal static float timeSinceLevelLoad = 100; }
+    internal static class Time { internal static float timeSinceLevelLoad = 100, time = 100; }
     internal sealed class GameObject { internal Scene scene = new(11); }
     internal readonly record struct Scene(int handle);
     internal class Behaviour

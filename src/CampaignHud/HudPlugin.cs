@@ -8,7 +8,7 @@ using Viewport = KingdomThreeIslands.Hud.HudLayout.Viewport;
 
 namespace KingdomThreeIslands.Hud;
 
-[BepInPlugin("com.kingdom.campaignhud", "Kingdom Campaign HUD", "1.2.0")]
+[BepInPlugin("com.kingdom.campaignhud", "Kingdom Campaign HUD", "1.3.1")]
 public sealed class HudPlugin : BasePlugin
 {
     private CampaignOverlay? overlay;
@@ -60,6 +60,8 @@ internal sealed class HudController
     private string? lastStage;
     private HudLayout.Map? first, second;
     private CampaignCooldowns.Slot[] primary = [], secondary = [];
+    private CampaignPlayerStatus.Snapshot primaryStatus, secondaryStatus;
+    private CampaignPlayerStatus.MountSample primaryMount, secondaryMount;
     private bool primaryPad, secondaryPad;
     private string calendar = "";
     private Viewport viewport;
@@ -91,6 +93,8 @@ internal sealed class HudController
         population = [];
         first = second = null;
         primary = secondary = [];
+        primaryStatus = secondaryStatus = default;
+        primaryMount = secondaryMount = default;
         primaryPad = secondaryPad = false;
         world = default;
         scanDue = frameDue = 0;
@@ -170,6 +174,7 @@ internal sealed class HudController
             if ((second != null) != frame.SecondX.HasValue)
             {
                 layout.ResetPage();
+                primaryMount = secondaryMount = default;
                 reported = false;
             }
             viewport = Viewport.Fit(Screen.width, Screen.height, frame.SecondX.HasValue);
@@ -179,6 +184,8 @@ internal sealed class HudController
             second = frame.SecondX is float x ? layout.Project(points, x, viewport.Rows) : null;
             primary = frame.FirstPlayer != null ? CampaignCooldowns.Read(frame.FirstPlayer) : [];
             secondary = frame.SecondPlayer != null ? CampaignCooldowns.Read(frame.SecondPlayer) : [];
+            primaryStatus = CampaignPlayerStatus.Read(frame.FirstPlayer, ref primaryMount);
+            secondaryStatus = CampaignPlayerStatus.Read(frame.SecondPlayer, ref secondaryMount);
             primaryPad = frame.FirstPlayer != null && CampaignHudDevice.IsGamepad(frame.FirstPlayer);
             secondaryPad = frame.SecondPlayer != null && CampaignHudDevice.IsGamepad(frame.SecondPlayer);
         }
@@ -206,8 +213,8 @@ internal sealed class HudController
                 GUI.contentColor = Color.white;
                 style.fontSize = Math.Max(1, Mathf.RoundToInt(15 * viewport.Scale));
                 step = "panel";
-                Draw(first, 0, second != null ? "P1  " : "", primary, primaryPad);
-                if (second != null) Draw(second, viewport.Height, "P2  ", secondary, secondaryPad);
+                Draw(first, 0, second != null ? "P1  " : "", primaryStatus, primary, primaryPad);
+                if (second != null) Draw(second, viewport.Height, "P2  ", secondaryStatus, secondary, secondaryPad);
             }
             finally
             {
@@ -257,14 +264,15 @@ internal sealed class HudController
         barStyle.normal.background = Texture2D.whiteTexture;
     }
 
-    private void Draw(HudLayout.Map map, int origin, string player, CampaignCooldowns.Slot[] slots, bool pad)
+    private void Draw(HudLayout.Map map, int origin, string player, CampaignPlayerStatus.Snapshot status,
+        CampaignCooldowns.Slot[] slots, bool pad)
     {
         float scale = viewport.Scale;
         float left = Viewport.Inset * scale, right = Screen.width - left;
         const int arrow = Viewport.Arrow, label = Viewport.Marker - arrow;
         var accent = new Color(1f, .85f, .5f);
         var ice = new Color(.62f, .9f, .88f);
-        void Text(float x, int row, int width, string value, Color color, bool alignRight = false)
+        void Text(float x, int row, int width, string? value, Color color, bool alignRight = false)
         {
             if (string.IsNullOrEmpty(value)) return;
             float y = origin + (10 + row) * scale;
@@ -276,8 +284,10 @@ internal sealed class HudController
             GUI.Label(new Rect(x, y, w, h), value, style);
         }
         Text(left, 0, 300, player + calendar, accent);
+        Text(left, Viewport.Line, Viewport.Width, status.Wallet, Color.white);
+        Text(left, 2 * Viewport.Line, Viewport.Width, status.Mount, ice);
         for (int i = 0; i < population.Length; i++)
-            Text(left, (i + 1) * Viewport.Line, Viewport.Width, population[i], Color.white);
+            Text(left, (i + 3) * Viewport.Line, Viewport.Width, population[i], Color.white);
         int bottom = (int)(viewport.Height / scale) - (pad ? Viewport.Bottom : 36);
         for (int i = 0; i < Math.Min(3, slots.Length); i++)
         {
@@ -293,21 +303,31 @@ internal sealed class HudController
             }
             if (!float.IsFinite(slot.Remaining) || !float.IsFinite(slot.Progress)) continue;
             bool ready = slot.Remaining <= .05f;
-            string status = ready ? "就绪" : $"{Math.Ceiling(slot.Remaining)}s";
-            Text(x, row, width, $"{key} {slot.Name} {status}", Color.white);
-            float fill = (width - 8) * scale * Math.Clamp(slot.Progress, 0f, 1f);
-            if (fill <= 0) continue;
-            GUI.color = ready ? new Color(.38f, .93f, .69f) : accent;
-            GUI.Label(new Rect(x, origin + (row + 31) * scale, fill, Math.Max(1, 3 * scale)), string.Empty, barStyle);
+            string cooldown = ready ? "就绪" : $"{Math.Ceiling(slot.Remaining)}s";
+            Text(x, row, width, $"{key} {slot.Name} {cooldown}", Color.white);
+            float length = (width - 8) * scale;
+            var line = new Rect(x, origin + (row + 31) * scale, length, Math.Max(1, 3 * scale));
+            if (!ready)
+            {
+                GUI.color = new Color(.72f, .76f, .82f, .38f);
+                GUI.Label(line, string.Empty, barStyle);
+            }
+            float fill = length * Math.Clamp(slot.Progress, 0f, 1f);
+            if (fill > 0)
+            {
+                GUI.color = ready ? new Color(.38f, .93f, .69f) : accent;
+                GUI.Label(new Rect(line.x, line.y, fill, line.height), string.Empty, barStyle);
+            }
         }
         if (pad && slots.Length > 0) Text(left + 212 * scale, bottom + 26, 196, "RT 奔跑", ice);
         if (!layout.ShowMap) return;
-        if (map.Pages > 1) Text(left + 304 * scale, 0, 100, $"{map.Page + 1}/{map.Pages}", ice);
+        float mapLeft = Viewport.MapLeft * scale;
+        if (map.Pages > 1) Text(left, Viewport.StatusRows * Viewport.Line, 74, $"{map.Page + 1}/{map.Pages}", ice);
         for (int i = 0; i < map.Left.Length; i++)
         {
-            int y = Viewport.Top + i * Viewport.Line;
-            Text(left, y, arrow, leftArrow, ice);
-            Text(left + arrow * scale, y, label, map.Left[i], Color.white);
+            int y = i * Viewport.Line;
+            Text(mapLeft, y, arrow, leftArrow, ice);
+            Text(mapLeft + arrow * scale, y, label, map.Left[i], Color.white);
         }
         for (int i = 0; i < map.Right.Length; i++)
         {
