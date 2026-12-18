@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework Condition="'$(GameDir)' == ''">net8.0</TargetFramework>
+    <TargetFramework Condition="'$(GameDir)' != ''">net6.0</TargetFramework>
+    <OutputType Condition="'$(GameDir)' == ''">Exe</OutputType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Adapters/CampaignCooldowns.cs" />
+    <Compile Include="Program.cs;Interop.cs" Condition="'$(GameDir)' == ''" />
+    <Reference Include="$(GameDir)/BepInEx/core/Il2CppInterop.Runtime.dll;$(GameDir)/BepInEx/interop/Assembly-CSharp.dll;$(GameDir)/BepInEx/interop/Il2Cppmscorlib.dll;$(GameDir)/BepInEx/interop/UnityEngine.*.dll" Private="false" Condition="'$(GameDir)' != ''" />
+  </ItemGroup>
+</Project>

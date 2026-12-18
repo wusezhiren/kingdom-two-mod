@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework Condition="'$(GameDir)' == ''">net8.0</TargetFramework>
+    <TargetFramework Condition="'$(GameDir)' != ''">net6.0</TargetFramework>
+    <OutputType Condition="'$(GameDir)' == ''">Exe</OutputType>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Adapters/CampaignHudDevice.cs" />
+    <Compile Include="Program.cs;Interop.cs" Condition="'$(GameDir)' == ''" />
+    <Reference Include="$(GameDir)/BepInEx/core/*.dll;$(GameDir)/BepInEx/interop/*.dll" Exclude="$(GameDir)/BepInEx/core/dobby.dll" Private="false" Condition="'$(GameDir)' != ''" />
+  </ItemGroup>
+</Project>
