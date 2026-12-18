@@ -22,7 +22,7 @@ internal sealed class ProfileFixture
             if (!dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException();
     }
 
-    private static byte[] Input(string path, string expected)
+    internal static byte[] Input(string path, string expected)
     {
         CheckFolder(Path.GetDirectoryName(path)!);
         var file = new FileInfo(path);
@@ -61,6 +61,15 @@ internal sealed class ProfileFixture
         if (!FirstSlotSpliceVerifier.TryReadEntry(before, 0, 10, out var old)) throw new InvalidDataException();
         Restore = parts.Length == 3;
         var data = before;
+#if PRIVATE_BLOCK_DRILL
+        if (ProfileDrill.ImportActive(parent, before, out var imported))
+        {
+            if (Restore) throw new InvalidDataException();
+            data = imported;
+            Restore = true;
+        }
+        else
+#endif
         if (Restore)
         {
             var donor = Input(Path.Combine(parent, "donor.gz"), parts[2]);

@@ -41,7 +41,7 @@
 | 君主 | Miriam 开局，Gebel／Zangetsu 走原版解救雕像及金币交易切换；后来的雕像流程取代 F8 免费循环。见 [`DEVELOPMENT.md:204–217`](DEVELOPMENT.md#L204-L217)。 | 保留原版雕像、付费解锁／解救与切换交互；开局仍建议 Miriam，具体费用与原生解救语义待核。 |
 | 技能、坐骑、神器 | Q 君主、W 坐骑、E 神器；二岛特色坐骑，Thor／Heimdal／Hel。见 [`DEVELOPMENT.md:176–181`](DEVELOPMENT.md#L176-L181)、[第 219–222 行](DEVELOPMENT.md#L219-L222)、[`ArtifactRosterModel.cs:6–20`](src/Models/ArtifactRosterModel.cs#L6-L20)。 | 保留独立槽位、特色坐骑和原生能力路径；重新分配投放岛，换装、返航和读档后复测冷却、取消及特效。 |
 | 狂战士 | 石科技＋5 级主城且有空位后放药水屋；工匠转职，贤者改塔并以强化药水晋升。见 [`DEVELOPMENT.md:224–230`](DEVELOPMENT.md#L224-L230)、[`ClassicBlockInjector.cs:32–45`](src/Patches/ClassicBlockInjector.cs#L32-L45)。 | 保留药水屋、火贤者与强化塔玩法；建议拆到二、三岛，验证点位、支付与升降级，不把旧定制价格视作原版。 |
-| HUD / 双人 | F6 整体 HUD，F7 独立 POI；P1 插件 Q/W/E，P2 原生输入，分屏独立遥测。见 [`DEVELOPMENT.md:239–265`](DEVELOPMENT.md#L239-L265)。 | 五岛本地双人按各自设备分配输入，按最近使用的设备显示技能键。原版 HUD 如保留，仅可选只读。 |
+| HUD / 双人 | F6 整体 HUD，F7 独立 POI；P1 插件 Q/W/E，P2 原生输入，分屏独立遥测。见 [`DEVELOPMENT.md:239–265`](DEVELOPMENT.md#L239-L265)。 | 五岛本地双人按各自设备分配输入，按最近使用的设备显示技能键。全战役使用独立、可选的只读[人数与地图插件](docs/campaigns/hud.md)。 |
 | 敌袭 | 三岛怪池、周期血月与拆门反扑；岛 3 有可调血量倍率。见 [`DEVELOPMENT.md:224–226`](DEVELOPMENT.md#L224-L226)、[`ModConfig.cs:41–48`](src/Config/ModConfig.cs#L41-L48)。 | 不迁移 HP 倍率与旧数量上限；按所选难度扩量，不改调度频率；跨生态混编另测。 |
 | 调试资源 | F10 补金币／钻石并写静态 `Wallet.InfiniteMoney`。见 [`DEVELOPMENT.md:249–257`](DEVELOPMENT.md#L249-L257)、[`HudTelemetryModel.cs:380–396`](src/Models/HudTelemetryModel.cs#L380-L396)。 | 不进入新版正式规则；不补钱包、不启用或写入该全局开关，不继承旧调试状态。 |
 
@@ -154,7 +154,7 @@
 - 身份未建立、载入失败、回菜单、换档、切场景时，玩法补丁默认不介入；清理新战役的会话状态，不让配置、模板／对象池、玩家绑定和调度缓存串到其他模式。
 - 原版经典、其他原版战役、挑战与 DLC 在运行原版模式时，模组须做到**零写入、零玩法注入**（从五岛入口按规则覆盖首槽不属于原版模式）：不改档、不改生态请求、不注入地块、不改生成或支付、不强制修复冷却。`Wallet.InfiniteMoney` 是静态全局开关（[`HudTelemetryModel.cs:388`](src/Models/HudTelemetryModel.cs#L388)）；既不主动开启，也不无条件重置或覆盖用户其他模组设置。原版游戏自身的正常保存不受限。
 - 隔离审计不能只换旧守卫：[`BloodMoonPatches.cs:15–27`](src/Patches/BloodMoonPatches.cs#L15-L27) 在守卫前已有全局同步；[`ClassicBlockInjector.cs:710`](src/Patches/ClassicBlockInjector.cs#L710) 有主动加性场景加载路径。审计守卫前副作用和异步场景加载／卸载，避免回主菜单或换档后继续作用。
-- 如后续提供原版通用 HUD，必须可选、默认关闭、只读；不借采集补绑原版技能、拦截输入或修改任何游戏状态。
+- 独立提供[通用 HUD](docs/campaigns/hud.md)，在所有战役、挑战及官方 DLC 中显示本岛人口、职业人数和地图地点。默认关闭，F6 显隐、F7 切换地点、Shift+F7 翻页。采集只读，不补绑技能、不拦截输入、不修改游戏状态。
 - 新档的种子、当前／已访问／最远解锁岛、科技、岛上持久状态、通关、君主／坐骑／神器与一次性奖励按所属战役存取；若用旁车（sidecar），只可绑定已核实的 UI 第 1 槽与五岛身份，不得标记或改动后槽。新开、删除、读档、失败换代及卸载均须保证后槽内容与可见性；升级与云存档冲突策略未证实前不宣称兼容。
 - 验证使用备份和隔离测试档，比较同版本无模组基线与安装版进入原版后的地图、支付、技能、敌袭及存档变化。对各槽内容／对象语义做前后对照，只记录对照结果；共享 global 文件回写可改变整文件 hash，不能据此判其他槽被改，也不能用 hash 不变证明字段行为。原版自身正常保存不受限。
 

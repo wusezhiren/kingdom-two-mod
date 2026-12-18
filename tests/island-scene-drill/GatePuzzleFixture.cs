@@ -1,4 +1,4 @@
-#if BLOCK_RESTORE_DRILL_ONLY && GATE_PUZZLE_DRILL
+#if BLOCK_RESTORE_DRILL_ONLY
 using System.Text.Json;
 using Il2CppInterop.Runtime;
 using KingdomThreeIslands.Adapters;
@@ -15,6 +15,7 @@ namespace KingdomThreeIslands.Core;
 
 internal sealed partial class IslandSceneDrill
 {
+#if GATE_PUZZLE_DRILL
     // -c Gate-Puzzle-Drill -p:IslandSceneDrill=true -p:BlockRestoreDrillOnly=true
     // Separate from the supported inventory and WorldTransfer. Only a detached, in-memory island.
     private void CheckGateAndPuzzle(V game, B.Span edges, B.Span[] obstacles)
@@ -42,7 +43,11 @@ internal sealed partial class IslandSceneDrill
                 var cause = new[] { "NullReferenceException", "ArgumentNullException", "InvalidCastException",
                     "IndexOutOfRangeException", "MissingMethodException", "MissingReferenceException" }
                     .FirstOrDefault(name => e.Message.Contains(name, StringComparison.Ordinal)) ?? "unknown";
-                log.LogWarning($"Inactive probe blocked item={item} stage={stage} type={e.GetType().Name} cause={cause}");
+                var path = new[] { "Portal.UpdateGraphics", "Portal.SetAnimation", "Portal.Close", "Portal.MakeImpassable",
+                    "Portal.ClearSpawnQueue", "Portal.set_state", "DebrisGroup", "AnimationSync", "CRPCHeader",
+                    "CerberusPuzzlePillar.ApplyData", "PuzzleController.set_State", "PayableComponent", "Managers.get_Inst" }
+                    .Where(name => e.Message.Contains(name, StringComparison.Ordinal));
+                log.LogWarning($"Inactive probe blocked item={item} stage={stage} type={e.GetType().Name} cause={cause} path={string.Join(",", path)}");
                 blocked++;
                 continue;
             }
@@ -123,7 +128,7 @@ internal sealed partial class IslandSceneDrill
                         if (prior == null && binding.Row.Site.Key == rows[^1].Site.Key)
                             log.LogInfo($"Inactive probe item={point.Item.Id} parts=" + string.Join(",", Enumerable.Range(0,
                                 obj.componentData2.Count).Select(i => obj.componentData2[i].name + ":" + obj.componentData2[i].type)));
-                        if (obj.componentData2.Count != 3 || binding.Child.gameObject.activeInHierarchy ||
+                        if (obj.componentData2.Count != (gate ? 3 : 4) || binding.Child.gameObject.activeInHierarchy ||
                             binding.Child.transform.parent != root.transform || binding.Child.path != template.path)
                             throw new InvalidDataException();
                         // Never apply networking identity to a clone. Its stamp must still be present exactly once.
@@ -171,6 +176,7 @@ internal sealed partial class IslandSceneDrill
         if (rebuilt.Count != rows.Length || bySite.Any(p => p.Value.Pointer == rebuilt[p.Key].Pointer)) throw new InvalidDataException();
     }
 
+#endif
     private static T Part<T>(ObjectData obj, string component) where T : Il2CppSystem.Object
     {
         var part = Enumerable.Range(0, obj.componentData2.Count).Select(i => obj.componentData2[i]).Single(c => c.name == component);

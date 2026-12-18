@@ -1,4 +1,5 @@
-#if BLOCK_RESTORE_DRILL_ONLY && GATE_PUZZLE_DRILL
+#if BLOCK_RESTORE_DRILL_ONLY
+using KingdomThreeIslands.Campaigns;
 using UnityEngine;
 using ObjectData = IslandSaveData.ObjectData;
 using PillarState = CerberusPuzzlePillar.CerberusPuzzlePillarState;
@@ -25,6 +26,18 @@ internal sealed partial class IslandSceneDrill
         gate._animator ??= child.GetComponent<Animator>();
         gate._animSync ??= child.GetComponent<AnimationSync>();
         gate._spawnQueue ??= new();
+        // 停用副本不会经由 Awake 缓存碎片列表。仅关联副本自身，不运行重建或网络逻辑。
+        gate._allChunks ??= child.GetComponentsInChildren<Debris>(true).ToArray();
+        gate._chunksToRebuild ??= new();
+        gate.closeTrees ??= new();
+        if (gate.debris != null)
+            foreach (var group in gate.debris)
+            {
+                if (group == null || !group.transform.IsChildOf(child.transform)) throw new InvalidDataException();
+                group._allDebris ??= group.GetComponentsInChildren<Debris>(true).ToArray();
+            }
+        if (index == 0 || saved != null && index == 5)
+            log.LogInfo($"Inactive gate bindings animator={gate._animator != null} sync={gate._animSync != null} chunks={gate._allChunks.Length} trees={gate.closeTrees.Count} restoring={saved != null}");
         if (gate._damageable != damage || gate._spawnQueue.Count != 0 ||
             gate._animator != null && !gate._animator.transform.IsChildOf(child.transform) ||
             gate._animSync != null && !gate._animSync.transform.IsChildOf(child.transform)) throw new InvalidDataException();
@@ -41,15 +54,23 @@ internal sealed partial class IslandSceneDrill
         {
             var portalData = Part<PortalData>(saved, nameof(Portal));
             var damageData = Part<DamageableData>(saved, nameof(Damageable));
-            // Sentinels make a no-op ApplyData observable without firing any property callbacks.
-            gate._state_k__BackingField = Portal.State.Open;
+            if (portalData.state != Portal.State.Closed || portalData.spawnQueue is not { Length: 0 } ||
+                portalData.holdOpen || portalData.rebuildTimeRemaining != 0) throw new InvalidDataException();
+            // 已关闭的停用副本不具备 Open → Close 过渡需要的运行时对象。
+            // 保留 holdOpen 与生命值哨兵，原生 ApplyData 不生效仍会失败。
+            gate._state_k__BackingField = Portal.State.Closed;
             gate._holdOpen = true;
             damage._hitPoints = hp + 1;
             damage._isInvulnerable = !damage.isInvulnerableInitially;
             stage = "gate-damage-apply";
             damage.Persistent_IBehaviour_ApplyData(damageData);
             stage = "gate-portal-apply";
-            gate.Persistent_IBehaviour_ApplyData(portalData);
+            try { gate.Persistent_IBehaviour_ApplyData(portalData); }
+            catch
+            {
+                log.LogInfo($"Inactive gate apply closed={gate.state == Portal.State.Closed} released={!gate._holdOpen} queueEmpty={gate._spawnQueue?.Count == 0} audioBound={gate._loopEmitter != null} soundAsset={gate.loopSound != null} headerBound={gate.parentHeaderRef != null}");
+                throw;
+            }
         }
         stage = "gate-portal-retrieve";
         var portal = gate.Persistent_IBehaviour_RetrieveData().Cast<PortalData>();
@@ -76,7 +97,21 @@ internal sealed partial class IslandSceneDrill
         };
     }
 
-    private Action<ObjectData> PreparePuzzle(Persistent child, Persistent template, ObjectData? saved)
+    private static BlockInventory.Cerberus ReadPuzzle(PuzzleData state)
+    {
+        if (state.State != PuzzleState.NotSolved || state.PillarData?.Count != 3) throw new InvalidDataException();
+        int mask = 0;
+        for (int i = 0; i < state.PillarData.Count; i++)
+            mask |= state.PillarData[i].State switch {
+                PillarState.WaitingForItem => 0, PillarState.ItemAcquired => 1 << i, _ => throw new InvalidDataException()
+            };
+        if (mask == 7 || state.LootTrollSpawnAttempts < 0 || state.SpawnedLootTrolls < 0)
+            throw new InvalidDataException();
+        return new(mask, state.LootTrollSpawnAttempts, state.SpawnedLootTrolls, state.LastDayLootWasSpawned);
+    }
+
+    private Action<ObjectData> PreparePuzzle(Persistent child, Persistent template, ObjectData? saved,
+        BlockInventory.Offer? initialOffer = null)
     {
         stage = "puzzle-bind";
         var spawn = child.GetComponents<SteedSpawn>().Single();
@@ -85,7 +120,7 @@ internal sealed partial class IslandSceneDrill
         var expected = template.GetComponentsInChildren<CerberusPuzzlePillar>(true);
         if (saved == null) log.LogInfo($"Inactive puzzle pillars={pillars.Length} shardsBound={puzzle.puzzleShards != null} payableBound={puzzle._payable != null}");
         if (child.gameObject.activeInHierarchy || spawn.steeds.Single().steedType != SteedType.Cerberus ||
-            puzzle._payable != null && puzzle._payable != spawn || pillars.Length == 0 || pillars.Length != expected.Length ||
+            puzzle._payable != null && puzzle._payable != spawn || pillars.Length != 3 || pillars.Length != expected.Length ||
             puzzle.puzzleShards is { Count: > 0 } existing && existing.Count != pillars.Length)
             throw new InvalidDataException();
         puzzle._payable = spawn;
@@ -125,9 +160,15 @@ internal sealed partial class IslandSceneDrill
         stage = "puzzle-shards";
         puzzle.puzzleShards = shards;
         // Distinct pillar state tests the native list order without ever solving the puzzle.
-        var first = pillars.Length > 1 ? PillarState.ItemAcquired : PillarState.WaitingForItem;
+        const PillarState first = PillarState.ItemAcquired;
         if (saved == null)
         {
+            if (initialOffer is { } price)
+            {
+                stage = "puzzle-steed-initial";
+                spawn.Persistent_IBehaviour_ApplyData(new SteedSpawnData { price = price.Price,
+                    needsGems = price.NeedsGems, currency = (CurrencyType)price.Currency });
+            }
             pillars[0]._state = first;
             puzzle._State_k__BackingField = (int)PuzzleState.NotSolved;
             puzzle._lootTrollSpawnAttempts = 2;
@@ -136,7 +177,7 @@ internal sealed partial class IslandSceneDrill
         {
             var steed = Part<SteedSpawnData>(saved, nameof(SteedSpawn));
             var state = Part<PuzzleData>(saved, nameof(CerberusPuzzleController));
-            if (state.PillarData.Count != pillars.Length || state.State != PuzzleState.NotSolved)
+            if (ReadPuzzle(state) is not { AcquiredMask: 1, Attempts: 2 })
                 throw new InvalidDataException();
             spawn.price = steed.price + 1;
             pillars[0]._state = PillarState.WaitingForItem;
@@ -177,6 +218,8 @@ internal sealed partial class IslandSceneDrill
             SameData(offer, Part<SteedSpawnData>(obj, nameof(SteedSpawn)));
             stage = "puzzle-controller-record";
             SameData(data, Part<PuzzleData>(obj, nameof(CerberusPuzzleController)));
+            var router = Part<PersistentMultiRouterSaveData>(obj, nameof(PersistentMultiRouter));
+            if (saved != null) SameData(Part<PersistentMultiRouterSaveData>(saved, nameof(PersistentMultiRouter)), router);
         };
     }
 }

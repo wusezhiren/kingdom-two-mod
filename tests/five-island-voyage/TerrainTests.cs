@@ -71,7 +71,28 @@ internal static class TerrainTests
         level._levelEdges = (-310, 500);
         Check(Tick(13) == LevelWindow.Phase.Sampling && Tick(14) == LevelWindow.Phase.StableNew,
             "recovery requires two fresh frames");
+        level._levelEdges = (0, 0);
+        Reject("unset native edges cannot authorize active placement");
+        Check(Reader.TrySampleSurvey(level, out var survey, out var issue) && issue == Reader.Issue.None &&
+            survey.SurveyOnly && survey.Left == 0 && survey.Right == 0 &&
+            !Reader.TryReadActive(level, survey, out _) &&
+            Reader.TryReadSurvey(level, survey, out var physical) && physical == new B.Span(-180, 200),
+            "survey distinguishes the physical ground from native boundaries");
+        var legacy = new LevelWindow();
+        legacy.Event("pop-ok");
+        legacy.Event("loaded-save");
+        Check(legacy.Tick(1, survey) == LevelWindow.Phase.Sampling &&
+            legacy.Tick(2, survey) == LevelWindow.Phase.StableRestore &&
+            legacy.Tick(3, survey with { SurveyOnly = false }) == LevelWindow.Phase.Waiting &&
+            legacy.Tick(4, survey with { Right = 1 }) == LevelWindow.Phase.Waiting, "isolated physical sample");
+        foreach (var bad in new[] { (3, 3), (1, -1), (-310, 479) })
+        {
+            level._levelEdges = bad;
+            Check(!Reader.TrySampleSurvey(level, out _, out _) && !Reader.TryReadSurvey(level, survey, out _),
+                "survey cannot bypass invalid or ambiguous native edges");
+        }
         level._levelEdges = (-315, 505);
+        Check(!Reader.TryReadSurvey(level, survey, out _), "native edges appeared during physical survey");
         Check(Tick(15) == LevelWindow.Phase.Sampling && !Reader.TryReadActive(level, sample, out _),
             "changed raw edges invalidate the window despite identical final geometry");
         level._levelEdges = (-310, 500);
@@ -79,6 +100,14 @@ internal static class TerrainTests
         Reject("insufficient width");
         level.levelWidth = 400;
         var floor = level._groundCollider;
+        level._groundCollider = null!;
+        Reject("empty collider cache and no existing ground collider");
+        level.ground.colliders = [floor, new(49)];
+        Reject("ambiguous uncached colliders");
+        level.ground.colliders = [floor];
+        Check(Reader.TrySampleActive(level, out var uncached) && uncached == sample && level._groundCollider == null,
+            "unique existing ground collider without initializing the cache");
+        level._groundCollider = floor;
         floor.bounds = ((81, -1), (530, 0));
         Reject("ground misses the level origin");
         floor.bounds = ((-280, -1), (530, 0));

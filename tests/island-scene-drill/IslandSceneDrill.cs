@@ -94,9 +94,11 @@ internal sealed partial class IslandSceneDrill : IDisposable
         return box;
     }
 
-    private unsafe void Create()
+    private unsafe void Create(int left = -200, int right = 200)
     {
         stage = "scene";
+        if (left is < -4096 or >= 0 || right is <= 0 or > 4096 || right - left < 100)
+            throw new ArgumentOutOfRangeException();
         menu = SceneManager.GetActiveScene();
         if (!menu.IsValid() || !menu.isLoaded || Level.isGenerating) throw new InvalidOperationException();
         stage = "create-scene";
@@ -115,9 +117,9 @@ internal sealed partial class IslandSceneDrill : IDisposable
         stage = "level";
         // Keep the Level host inactive: no gameplay lifecycle or singleton initialization.
         level = Root("KTI5-Level").AddComponent<Level>();
-        level.levelWidth = 400;
-        level._levelEdges = new IntRange(-200, 200);
-        var ground = Box("KTI5-Ground", 0, 400, 0);
+        level.levelWidth = 2 * Math.Max(-left, right);
+        level._levelEdges = new IntRange(left, right);
+        var ground = Box("KTI5-Ground", (left + right) * .5f, right - left, 0);
         level.ground = ground.gameObject;
         level._groundCollider = ground;
         stage = "ground";

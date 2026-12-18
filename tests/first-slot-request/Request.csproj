@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs;../../src/Core/FirstSlotRequestTrace.cs" />
+    <Compile Include="PanelTests.cs;../../src/Core/FirstSlotPanelEvidence.cs" />
+    <Compile Include="PrivateSaveTests.cs;../../src/Core/PrivateSaveTrace.cs" />
     <Compile Include="../../src/Core/SaveObservation.cs;../../src/Core/ProbeSampling.cs;../../src/Core/SlotTrace.cs" />
     <Compile Include="../../src/Models/FirstSlotWritePolicy.cs;../../src/Models/FirstSlotNativeSaveResultClassifier.cs" />
   </ItemGroup>

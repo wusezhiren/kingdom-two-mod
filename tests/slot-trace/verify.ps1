@@ -4,10 +4,78 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $dotnet = "$HOME/.dotnet-sdk-8/dotnet.exe"
+foreach ($hudTest in 'campaign-hud/Layout','hud-population/Population','hud-context/Context','hud-cooldowns/Cooldowns','hud-device/Device','hud-input/Inputs') {
+    & $dotnet run --project "$PSScriptRoot/../$hudTest.csproj" -c Release
+    if ($LASTEXITCODE) { throw "$hudTest tests" }
+}
+if ($TestsOnly) {
+    & $dotnet run --project "$PSScriptRoot/../hud-landmarks/Landmarks.csproj" -c Release
+    if ($LASTEXITCODE) { throw 'landmark tests' }
+} else {
+    & "$PSScriptRoot/../hud-landmarks/verify.ps1" -GameDir $GameDir -Dotnet $dotnet
+    & $dotnet build "$PSScriptRoot/../../src/CampaignHud/KingdomCampaignHud.csproj" -c Release "-p:GameDir=$GameDir"
+    if ($LASTEXITCODE) { throw 'campaign HUD build' }
+    & "$PSScriptRoot/../campaign-hud/readonly.ps1" -GameDir $GameDir
+}
 & $dotnet run --project "$PSScriptRoot/../five-island-controls/Controls.csproj" -c Release
 if ($LASTEXITCODE) { throw 'five-island input tests' }
 & $dotnet run --project "$PSScriptRoot/../five-island-voyage/Voyage.csproj" -c Release
 if ($LASTEXITCODE) { throw 'five-island voyage and map tests' }
+& $dotnet run --project "$PSScriptRoot/../island-survey/Survey.csproj" -c Release
+if ($LASTEXITCODE) { throw 'active island survey tests' }
+& $dotnet run --project "$PSScriptRoot/../first-slot-request/Request.csproj" -c Release
+if ($LASTEXITCODE) { throw 'first-slot request and panel evidence tests' }
+& $dotnet run --project "$PSScriptRoot/../first-slot-autosave/Autosave.csproj" -c Release
+if ($LASTEXITCODE) { throw 'first-slot autosave tests' }
+foreach ($privateMode in 'false','true') {
+    & $dotnet run --project "$PSScriptRoot/../carousel-runtime/Carousel.csproj" -c Release "-p:Private=$privateMode"
+    if ($LASTEXITCODE) { throw "carousel tests private=$privateMode" }
+}
+foreach ($project in 'generation/Generation','chests/Chests','artifacts/Artifacts','artifact-checkpoint/Evidence','runtime-store/Store','travel/Travel','waves-runtime/Waves','player-runtime/Player','rulers-runtime/Rulers') {
+    & $dotnet run --project "$PSScriptRoot/../$project.csproj" -c Release
+    if ($LASTEXITCODE) { throw "$project tests" }
+}
+& node.exe "$PSScriptRoot/../first-slot-recovery/checkpoint-test.mjs"
+if ($LASTEXITCODE) { throw 'private checkpoint tests' }
+& "$PSScriptRoot/../first-island-launcher/versions.ps1"
+& "$PSScriptRoot/../first-island-launcher/after-exit.ps1"
+& $dotnet run --project "$PSScriptRoot/../artifact-host/Host.csproj" -c Release
+if ($LASTEXITCODE) { throw 'Artifact host tests' }
+& $dotnet run --project "$PSScriptRoot/../hammer-runtime/Hammer.csproj" -c Release
+if ($LASTEXITCODE) { throw 'Hammer event tests' }
+& $dotnet run --project "$PSScriptRoot/../hammer/Cast.csproj" -c Release
+if ($LASTEXITCODE) { throw 'Hammer cast tests' }
+& $dotnet run --project "$PSScriptRoot/../ra-cargo/RaCargo.csproj" -c Release
+if ($LASTEXITCODE) { throw 'Ra cargo tests' }
+& $dotnet run --project "$PSScriptRoot/../ra-cargo-progress/CargoProgress.csproj" -c Release
+if ($LASTEXITCODE) { throw 'Ra cargo transition tests' }
+& $dotnet run --project "$PSScriptRoot/../winter/Winter.csproj" -c Release
+if ($LASTEXITCODE) { throw 'Winter landmark tests' }
+if (!$TestsOnly) {
+    & "$PSScriptRoot/../winter/metadata.ps1" -GameDir $GameDir
+    & node.exe "$PSScriptRoot/../winter/verify-assets.cjs" "$GameDir/KingdomTwoCrowns_Data"
+    if ($LASTEXITCODE) { throw 'Winter resource tests' }
+}
+& $dotnet run --project "$PSScriptRoot/../thor-puzzle/ThorPuzzle.csproj" -c Release
+if ($LASTEXITCODE) { throw 'Thor puzzle evidence tests' }
+if (!$TestsOnly) { & "$PSScriptRoot/../thor-puzzle/metadata.ps1" -GameDir $GameDir }
+& $dotnet run --project "$PSScriptRoot/../ra-site/RaSite.csproj" -c Release
+if ($LASTEXITCODE) { throw 'FreeRa site tests' }
+& $dotnet run --project "$PSScriptRoot/../artifacts/Artifacts.csproj" -c Release -p:RaSiteDrill=true
+if ($LASTEXITCODE) { throw 'FreeRa placement tests' }
+if (!$TestsOnly) {
+    & "$PSScriptRoot/../ra-site/cargo-metadata.ps1" -GameDir $GameDir
+    & node.exe "$PSScriptRoot/../ra-site/verify-assets.cjs" "$GameDir/KingdomTwoCrowns_Data"
+    if ($LASTEXITCODE) { throw 'FreeRa resource tests' }
+    & node.exe "$PSScriptRoot/../island-survey/verify-assets.cjs" "$GameDir/KingdomTwoCrowns_Data"
+    if ($LASTEXITCODE) { throw 'Forest layer resource tests' }
+    & $dotnet build "$PSScriptRoot/../artifact-checkpoint/Evidence.csproj" -c Release "-p:GameDir=$GameDir" -warnaserror
+    if ($LASTEXITCODE) { throw 'Artifact interop tests' }
+    & $dotnet build "$PSScriptRoot/../artifacts/Artifacts.csproj" -c Release "-p:GameDir=$GameDir" -p:RaSiteDrill=true -warnaserror
+    if ($LASTEXITCODE) { throw 'FreeRa placement interop tests' }
+}
+& node.exe "$PSScriptRoot/../global-audit/audit.mjs" --self-test
+if ($LASTEXITCODE) { throw 'archive comparison tests' }
 & $dotnet run --project "$PSScriptRoot/../wave-observation/Tests.csproj" -c Release
 if ($LASTEXITCODE) { throw 'wave observation tests' }
 if ($TestsOnly) {
@@ -27,6 +95,8 @@ Set-Location "$PSScriptRoot/../.."
 if ($LASTEXITCODE) { throw 'test build' }
 & $dotnet build KingdomThreeIslands.csproj -c Release "-p:GameDir=$game"
 if ($LASTEXITCODE) { throw 'plugin build' }
+& $dotnet build KingdomThreeIslands.csproj -c Release "-p:GameDir=$game" -p:PrivateBlockDrill=true -warnaserror
+if ($LASTEXITCODE) { throw 'private campaign build' }
 & $dotnet run --project tests/slot-pairing/Pairing.csproj -c Release -- test
 if ($LASTEXITCODE) { throw 'pairing tests' }
 Add-Type -Path "$game/BepInEx/core/Mono.Cecil.dll"
@@ -146,7 +216,8 @@ try {
     Write-Output 'Campaign memory IL: switch marker, driver tick, bounded field reads and stability checks'
     $callbacks = @($probe.Methods | Where-Object Name -like 'After*')
     $original = 'AfterApplyToScene AfterChangeSelectedDifficulty AfterSaveDataPanelSetup AfterLoad AfterStart AfterRestart AfterBack AfterSwitch AfterCreate' -split ' '
-    $save = 'AfterSerialized AfterSaveReturned AfterGameCallback AfterGlobalCallbackWrapper' -split ' '
+    $save = 'AfterIslandSave AfterSaveReturned AfterGameCallback AfterGlobalCallbackWrapper' -split ' '
+    if ($probe.Methods.Body.Instructions.Operand -ccontains 'SerializeObjects') { throw 'unsafe Nullable hook' }
     if (Compare-Object ($original + $save) $callbacks.Name -CaseSensitive) { throw 'unexpected callbacks' }
     foreach ($m in $callbacks) {
         $h = $m.Body.ExceptionHandlers[0]
@@ -172,12 +243,11 @@ try {
         }
         Write-Output 'Network guard IL: direct manager and campaign/global stub fields only'
         $tokens = switch ($interop.Mvid.ToString()) {
-            'deaedfce-a3b8-49fe-8532-2d16960f5b5d' { 0x06008047,0x06007fd5,0x0600e3d1,0x060105c1 }
-            'd964f0cf-e7b4-4161-8518-7b10090e5858' { 0x0600806f,0x06007ffd,0x0600e402,0x06010626 }
+            'd964f0cf-e7b4-4161-8518-7b10090e5858' { 0x06008070,0x06007ffd,0x0600e402,0x06010626 }
             default { throw 'unverified save interop version' }
         }
         $signatures = @(
-            'System.Void IslandSaveData::SerializeObjects(Il2CppSystem.Nullable`1<System.Int32>)',
+            'System.Void IslandSaveData::Save(System.Int32,System.Int32,System.Int32)',
             'System.Void GlobalSaveData::SaveAsync(Il2CppSystem.Action`1<Coatsink.Common.SaveLoadResult>)',
             'System.Void Game/__c::__Run_b__124_8(Coatsink.Common.SaveLoadResult)',
             'System.Void GlobalSaveData/__c__DisplayClass90_0::_SaveAsync_b__0(Coatsink.Common.SaveLoadResult)'
@@ -188,6 +258,32 @@ try {
                 $target.HasGenericParameters) { throw "unexpected save binding $index" }
         }
         Write-Output "Save interop: $($interop.Mvid), four matching method tokens and signatures"
+        $bindings = @{
+            0x0600515E = 'System.Void MapTimelineMenu::OnButtonConfirm()'
+            0x06005159 = 'System.Void MapTimelineMenu::OnButtonClose()'
+            0x0600394A = 'System.Void Game::SailAway(SailAwayGroup,Il2CppSystem.Nullable`1<System.Int32>)'
+            0x06003133 = 'System.Void EraUpgradeBuilding::Start()'
+            0x06001D8C = 'System.Void CliffPortalState::DestroyCave()'
+            0x06001D8A = 'System.Boolean CliffPortalState::ShouldDeferGreedDefeat()'
+            0x06007E78 = 'System.Void CampaignSaveData::SetSecuredIsland(System.Int32,System.Boolean)'
+            0x0600394C = 'System.Void Game::DefeatGreed(System.Boolean,System.Single)'
+            0x06005154 = 'System.Void MapTimelineMenu::UpdateLands(CampaignSaveData/ReignInfo)'
+            0x06002FFC = 'System.Boolean EnemyManager::SpawnWave(Wave,System.Int32,System.Int32,System.Int32,Side,System.Boolean)'
+            0x0600681E = 'System.Void Player::IControllable_ReceiveInput(Rewired.Player)'
+            0x06004B83 = 'System.Void Level::GenerateInternal(LevelConfig,System.Int32)'
+            0x06004B74 = 'System.Void Level::OnLevelLoaded(System.Boolean)'
+            0x06008077 = 'System.Boolean IslandSaveData::TryPopObjectsToScene()'
+        }
+        $create = $interop.LookupToken([int]0x0600807B)
+        if ($create.FullName -cne 'Persistent IslandSaveData::TryCreateOrFind(IslandSaveData/ObjectData)' -or
+            !$create.IsStatic -or $create.HasGenericParameters) { throw 'unexpected object restore method' }
+        foreach ($token in $bindings.Keys) {
+            $target = $interop.LookupToken([int]$token)
+            if ($target.FullName -cne $bindings[$token] -or $target.IsStatic -or $target.HasGenericParameters) {
+                throw "unexpected campaign binding $token"
+            }
+        }
+        Write-Output "Private campaign interop: $($bindings.Count) matching instance methods"
     } finally { $interop.Dispose() }
     Write-Output "types=$actual; registration=$calls; guarded callbacks=9+4"
 } finally { $asm.Dispose() }

@@ -11,6 +11,15 @@
     <BepInExCoreAssemblies>$([System.IO.Directory]::GetFiles('$(BepInExCoreDir)', '*.dll'))</BepInExCoreAssemblies>
     <InteropAssemblies>$([System.IO.Directory]::GetFiles('$(InteropDir)', '*.dll'))</InteropAssemblies>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(PrivateBlockDrill)' == 'true'">
+    <ProfileDrill>true</ProfileDrill>
+    <IslandSceneDrill>true</IslandSceneDrill>
+    <BlockRestoreDrillOnly>true</BlockRestoreDrillOnly>
+    <DefineConstants>$(DefineConstants);PRIVATE_BLOCK_DRILL;GATE_PUZZLE_DRILL</DefineConstants>
+    <DefineConstants Condition="'$(ThorRewardDrill)' == 'true'">$(DefineConstants);THOR_REWARD_DRILL</DefineConstants>
+    <DefineConstants Condition="'$(ThorRewardDrill)' == 'true' And '$(ThorPaymentTest)' == 'true'">$(DefineConstants);THOR_PAYMENT_TEST</DefineConstants>
+    <DefineConstants Condition="'$(RaSiteDrill)' == 'true'">$(DefineConstants);RA_SITE_DRILL</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(NativeSlotDrill)' == 'true'">
     <DefineConstants>$(DefineConstants);NATIVE_SLOT_DRILL</DefineConstants>
     <OutputPath>bin/NativeSlotDrill/$(Configuration)/</OutputPath>
@@ -31,11 +40,20 @@
     <OutputPath>bin/ProfileDrill/$(Configuration)/</OutputPath>
   </PropertyGroup>
   <ItemGroup Condition="'$(ProfileDrill)' == 'true'">
-    <Compile Include="tests/profile-drill/*.cs;src/Models/FirstSlotSpliceVerifier.cs" />
+    <Compile Include="tests/profile-drill/*.cs" />
+    <Compile Include="src/Adapters/ActiveIslandSurvey.cs" />
+    <Compile Include="src/Core/FirstSlotPanelEvidence.cs;src/Adapters/FirstSlotPanelReader.cs" />
+    <Compile Include="src/Core/PrivateSaveTrace.cs" />
+    <Compile Include="src/Core/FirstSlotRequestTrace.cs;src/Models/FirstSlotNativeSaveResultClassifier.cs" />
+    <Compile Include="src/Models/FiveIslandBackfill.cs;src/Models/FirstSlotSpliceVerifier.cs;src/Models/FirstSlotWritePolicy.cs" Condition="'$(PrivateBlockDrill)' != 'true'" />
   </ItemGroup>
   <Target Name="CheckProfileDrill" BeforeTargets="CoreCompile" Condition="'$(ProfileDrill)' == 'true'">
-    <Error Condition="'$(NativeSlotDrill)' == 'true' Or '$(IslandSceneDrill)' == 'true'"
-           Text="ProfileDrill requires its own Filer routing and cannot share a process with other drills." />
+    <Error Condition="'$(NativeSlotDrill)' == 'true' Or ('$(IslandSceneDrill)' == 'true' And '$(PrivateBlockDrill)' != 'true')"
+           Text="ProfileDrill requires private Filer routing and cannot run the native slot or unguarded scene drills." />
+  </Target>
+  <Target Name="CheckPrivateBlocks" BeforeTargets="CoreCompile" Condition="'$(PrivateBlockDrill)' == 'true'">
+    <Error Condition="'$(ProfileDrill)' != 'true' Or '$(IslandSceneDrill)' != 'true' Or '$(BlockRestoreDrillOnly)' != 'true' Or '$(DecayDrillOnly)' == 'true' Or '$(LevelObservation)' != 'true'"
+           Text="PrivateBlockDrill requires the full profile guards and the inactive block fixture." />
   </Target>
   <PropertyGroup Condition="'$(LevelObservation)' == 'true'">
     <DefineConstants>$(DefineConstants);LEVEL_OBSERVATION</DefineConstants>
@@ -46,13 +64,29 @@
   <ItemGroup Condition="'$(LevelObservation)' == 'true' Or '$(NativeSlotDrill)' == 'true'">
     <Compile Include="src/Adapters/IslandFileTable.cs" />
   </ItemGroup>
-  <ItemGroup Condition="'$(IslandSceneDrill)' == 'true' Or '$(NativeSlotDrill)' == 'true'">
-    <Compile Include="src/Adapters/LevelTerrainReader.cs;src/Adapters/LevelBlockReader.cs" />
+  <ItemGroup Condition="'$(LevelObservation)' == 'true' Or '$(IslandSceneDrill)' == 'true' Or '$(NativeSlotDrill)' == 'true'">
+    <Compile Include="src/Adapters/LevelTerrainReader.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(ProfileDrill)' == 'true' Or '$(IslandSceneDrill)' == 'true' Or '$(NativeSlotDrill)' == 'true'">
+    <Compile Include="src/Adapters/LevelBlockReader.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(IslandSceneDrill)' == 'true'">
     <Compile Include="src/Adapters/PrimaryBlockReader.cs;src/Adapters/IslandBlockStage.cs" />
     <Compile Include="tests/island-scene-drill/*.cs" />
     <Compile Include="src/Models/FiveIslandBackfill.cs;tests/native-slot-drill/NativeBackfill.cs" Condition="'$(NativeSlotDrill)' != 'true'" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PrivateBlockDrill)' == 'true'">
+    <Compile Include="tests/native-slot-drill/DetachedCreation.cs;src/Models/FiveIslandWorldInventory.cs" />
+    <Compile Include="src/Adapters/FiveIslandGeneration*.cs" />
+    <Compile Include="src/Adapters/FiveIslandChests*.cs" />
+    <Compile Include="src/Adapters/FiveIslandArtifacts*.cs" />
+    <Compile Include="src/Adapters/FiveIslandRa*.cs" />
+    <Compile Include="src/Adapters/FiveIslandTravel.cs;src/Adapters/FiveIslandWaves.cs" />
+    <Compile Include="src/Adapters/FiveIslandPlayer*.cs" />
+    <Compile Include="src/Adapters/FiveIslandHammer*.cs" />
+    <Compile Include="src/Adapters/FiveIslandRulers.cs" />
+    <Compile Include="src/Models/FirstSlotCreationStore.cs;src/Models/FirstSlotRuntimeStore.cs;src/Models/FirstSlotAutosave.cs" />
+    <Compile Include="src/Models/FirstSlotFileBackup.cs;src/Models/FirstSlotBackupCoverage.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(NativeSlotDrill)' == 'true'">
     <Compile Include="tests/native-slot-drill/*.cs" />
@@ -79,7 +113,7 @@
     <Compile Include="src/Plugin.cs;src/PluginInfo.cs" />
     <Compile Include="src/Core/MenuProbeSnapshot.cs;src/Core/Phase0ProbeDriver.cs;src/Core/ProbeSampling.cs;src/Core/SlotTrace.cs" />
     <Compile Include="src/Patches/CampaignProbePatches.cs;src/Presenters/FiveIslandFirstSlotEntry.cs" />
-    <Reference Include="$(BepInExCoreAssemblies)" Private="false" />
+    <Reference Include="$(BepInExCoreAssemblies)" Exclude="$(BepInExCoreDir)/dobby.dll" Private="false" />
     <Reference Include="$(InteropAssemblies)" Private="false" />
   </ItemGroup>
 </Project>

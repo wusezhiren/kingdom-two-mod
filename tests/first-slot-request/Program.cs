@@ -195,6 +195,8 @@ f = new();
 for (int i = 0; i < SaveObservation.Limit; i++) f.Trace.WrapperReturned(999, Source.GameCallback, 0x48);
 Check(f.Run() == Unknown && f.Reads == 0, "no reset on exhaustion");
 Console.WriteLine($"First-slot request: {checks} offline checks passed.");
+PanelTests.Run();
+PrivateSaveTests.Run();
 
 sealed class Fixture
 {

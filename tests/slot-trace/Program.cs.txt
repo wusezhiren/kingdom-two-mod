@@ -358,10 +358,10 @@ static void TestSaveObservation()
             throw new Exception(line);
     }
     Expect(SavePoint.Created, 1, "challenge=0 landZero=unknown result=unknown", 0);
-    Expect(SavePoint.Serialized, 2, "challenge=0 landZero=yes result=unknown", 0, 0);
+    Expect(SavePoint.IslandSaveReturned, 2, "challenge=0 landZero=yes result=unknown", 0, 0);
     Expect(SavePoint.SaveReturned, 3, "challenge=0 landZero=yes result=unknown candidatePath=unknown", 0, 0, 0x48);
     Expect(SavePoint.GameCallback, 4, "challenge=unknown landZero=unknown result=saveSuccessFlag", flags: 0x48);
-    Expect(SavePoint.Serialized, 5, "challenge=nonzero landZero=no result=unknown", 12345, 4321);
+    Expect(SavePoint.IslandSaveReturned, 5, "challenge=nonzero landZero=no result=unknown", 12345, 4321);
     Expect(SavePoint.SaveReturned, 6, "challenge=unknown landZero=unknown result=unknown candidatePath=unknown", land: -1);
     int seq = 6;
     foreach (int? flags in new int?[] { null, 0, 1, 8, 0x40, 0x50, 0x80, 0xc8, 0x49, 0x2008, 0x2048 })

@@ -237,7 +237,11 @@ public sealed class FiveIslandFirstSlotEntry : MonoBehaviour
         {
 #if ISLAND_SCENE_DRILL
 #if AUTO_SCENE_DRILL
-            if (_log != null && _carousel?.SceneTestHome == true && _flow.Page == FiveIslandEntryPage.Closed)
+            if (_log != null && _carousel?.SceneTestHome == true && _flow.Page == FiveIslandEntryPage.Closed
+#if PRIVATE_BLOCK_DRILL
+                && Core.ProfileDrill.ReadyForBlocks
+#endif
+                )
                 (_sceneDrill ??= new IslandSceneDrill(log)).RunFixture();
             else _sceneDrill?.AbortFixture();
 #else
@@ -265,6 +269,18 @@ public sealed class FiveIslandFirstSlotEntry : MonoBehaviour
         {
             _stage = "event";
             if (Event.current?.type != EventType.Repaint) return;
+#if PRIVATE_BLOCK_DRILL
+            if (ProfileDrill.VerifiedIsland is > 0 and var land)
+            {
+                EnsureStyles();
+                _notice ??= new GUIStyle(_labelStyle) { alignment = TextAnchor.MiddleCenter };
+                _notice.fontSize = Math.Clamp(Screen.height / 45, 14, 32);
+                _notice.normal.textColor = new Color(1f, .84f, .52f);
+                GUI.Label(new Rect(0, Screen.height * .025f, Screen.width, Screen.height * .055f),
+                    $"五岛战役  ·  第 {land} 岛  /  5  ·  隔离试玩", _notice);
+                return;
+            }
+#endif
             if (_flow.Page != FiveIslandEntryPage.Closed || (_trialChoice != null && _carousel?.Trial == _trialChoice)) Draw();
             else if (_carousel?.DifficultyVisible == true)
             {
@@ -273,6 +289,9 @@ public sealed class FiveIslandFirstSlotEntry : MonoBehaviour
                 _notice.fontSize = Math.Clamp(Screen.height / 38, 14, 40);
                 _notice.normal.textColor = new Color(1f, .84f, .52f);
                 GUI.Label(new Rect(0, Screen.height * .19f, Screen.width, Screen.height * .09f),
+#if PRIVATE_BLOCK_DRILL
+                    ProfileDrill.AwaitingIslandChoice ? "五岛战役 · 确认新建隔离试玩" :
+#endif
                     "五岛战役 · 确认进入试航（不存档）", _notice);
             }
         }

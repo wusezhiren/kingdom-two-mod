@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);PRIVATE_BLOCK_DRILL</DefineConstants>
+    <TargetFramework Condition="'$(GameDir)' != ''">net6.0</TargetFramework>
+    <TargetFramework Condition="'$(GameDir)' == ''">net8.0</TargetFramework>
+    <OutputType Condition="'$(GameDir)' == ''">Exe</OutputType>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Core>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'core'))</Core>
+    <Interop>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'interop'))</Interop>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../profile-drill/ArtifactEvidence.cs;../profile-drill/ArtifactTemplateBinding.cs;../profile-drill/ThorPuzzleEvidence.cs" />
+    <Compile Include="Program.cs" Condition="'$(GameDir)' == ''" />
+    <Compile Include="HookHost.cs;../profile-drill/ActiveArtifactCheckpoint.cs" Condition="'$(GameDir)' != ''" />
+    <Reference Include="$(Core)/*.dll;$(Interop)/*.dll" Exclude="$(Core)/dobby.dll" Private="false" Condition="'$(GameDir)' != ''" />
+  </ItemGroup>
+</Project>

@@ -5,11 +5,13 @@ namespace KingdomThreeIslands.Patches
     internal static partial class CampaignProbePatches
     {
         internal static bool? Installed => _session is { } s ? s.Saves != null : null;
+        internal static bool VerifiedSaveBuild = true;
+        internal static bool VerifiedSaveTokens = true;
         private static class SaveInterop
         {
-            internal static bool Matches(Module module) => module == typeof(Game).Module;
-            internal static bool Matches(Module module, MethodInfo serialize, MethodInfo save, MethodInfo callback, MethodInfo wrapper) =>
-                serialize.Module == module && save.Module == module && callback.Module == module && wrapper.Module == module;
+            internal static bool Matches(Module module) => VerifiedSaveBuild && module == typeof(Game).Module;
+            internal static bool Matches(Module module, MethodInfo island, MethodInfo save, MethodInfo callback, MethodInfo wrapper) =>
+                VerifiedSaveTokens && island.Module == module && save.Module == module && callback.Module == module && wrapper.Module == module;
         }
     }
 }
@@ -43,14 +45,14 @@ public partial class BiomeSelect
 }
 public enum Side { }
 namespace Coatsink.Common { public enum SaveLoadResult { } }
-namespace Il2CppSystem { public class Action<T> { } public class Nullable<T> { } }
+namespace Il2CppSystem { public class Action<T> { } }
 public class Game
 {
     public class __c { public void __Run_b__124_8(Coatsink.Common.SaveLoadResult value) => throw new NotSupportedException(); }
 }
 public class IslandSaveData
 {
-    public static void SerializeObjects(Il2CppSystem.Nullable<int> land) => throw new NotSupportedException();
+    public static void Save(int campaign, int land, int challenge) => throw new NotSupportedException();
 }
 public class NetworkBigBoss
 {

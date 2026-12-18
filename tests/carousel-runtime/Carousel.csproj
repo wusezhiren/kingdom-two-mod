@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+    <DefineConstants Condition="'$(Private)' == 'true'">$(DefineConstants);PRIVATE_BLOCK_DRILL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Presenters/FiveIslandCarousel.cs" />
+    <EmbeddedResource Include="../../src/Presenters/FiveIslands.png" LogicalName="FiveIslands.png" />
+  </ItemGroup>
+</Project>

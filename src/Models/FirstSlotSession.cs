@@ -18,7 +18,7 @@ internal sealed class FirstSlotSession
 
     private FirstSlotSession(Func<object, Task<FirstSlotCurrent?>> read) => _read = read;
 
-#if FIRST_SLOT_OFFLINE_TEST || NATIVE_SLOT_DRILL
+#if FIRST_SLOT_OFFLINE_TEST || NATIVE_SLOT_DRILL || PRIVATE_BLOCK_DRILL
     internal static FirstSlotSession Simulate(Func<object, Task<FirstSlotCurrent?>> read) => new(read);
     internal object Selection { get { lock (Gate) return _selection ?? throw new InvalidOperationException(); } }
     internal void ChangeSelection() { lock (Gate) if (_selection != null) _selection = new(); }

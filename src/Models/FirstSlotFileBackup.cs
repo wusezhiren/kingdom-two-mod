@@ -254,7 +254,7 @@ internal sealed class FirstSlotFileBackup : IFirstSlotSaveAdapter
         Require(!a.StartsWith(b, StringComparison.OrdinalIgnoreCase) && !b.StartsWith(a, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static void CheckDirectory(string path)
+    internal static void CheckDirectory(string path)
     {
         Require(Path.IsPathFullyQualified(path) && Path.GetFullPath(path) == path && !Path.EndsInDirectorySeparator(path));
         if (OperatingSystem.IsWindows())
@@ -270,7 +270,7 @@ internal sealed class FirstSlotFileBackup : IFirstSlotSaveAdapter
 
     private static FileStream Create(string path) => new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
 
-    private static FileStream Open(string path)
+    internal static FileStream Open(string path)
     {
         var file = new FileInfo(path);
         Require(file.Exists && file.LinkTarget == null &&

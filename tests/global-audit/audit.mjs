@@ -1,4 +1,4 @@
-// node tests/global-audit/audit.mjs LEFT RIGHT | --self-test | --check-startup main|selector|headers SNAPSHOT
+// node tests/global-audit/audit.mjs [--compare-summary] LEFT RIGHT | --self-test | --check-startup main|selector|headers|trial SNAPSHOT
 // Array offsets only: this cannot establish UI mapping or authorize writes.
 import { openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
@@ -131,6 +131,52 @@ function compare(a, b) {
   return { campaignsLengths: lengths, changedIndices, outsideChanged: !equal(a.outside, b.outside) };
 }
 
+// Same signed Int32 tuple as ProfileFixture. Compare normalized decimal tokens,
+// not rounded JS numbers. Conversion below is only for range checking integers.
+function identity(row) {
+  if (!(row instanceof Map)) return null;
+  const parts = ['realStartDateTime', 'biomeIndex', 'challengeId'].map(k => row.get(k));
+  if (!parts.every(v => typeof v === 'string' && /^n(?:0|-?[1-9]\d*e\d+)$/.test(v) &&
+      Number(v.slice(1)) >= -2147483648 && Number(v.slice(1)) <= 2147483647)) return null;
+  return parts.join('/');
+}
+
+function indexIdentities(slots) {
+  const rows = new Map();
+  let invalid = false, duplicate = false;
+  for (const row of slots) {
+    const key = identity(row);
+    if (key === null) invalid = true;
+    else if (rows.has(key)) duplicate = true;
+    else rows.set(key, row);
+  }
+  return { rows, invalid, duplicate };
+}
+
+// Directional: a later row on the left may move anywhere on the right. A
+// matching identity alone does not establish unchanged content or UI visibility.
+function compareSummary(a, b) {
+  const left = indexIdentities(a.slots), right = indexIdentities(b.slots);
+  const sameLength = a.slots.length === b.slots.length;
+  const firstSame = a.slots.length > 0 && equal(a.slots[0], b.slots[0]);
+  const later = a.slots.slice(1);
+  const laterSame = sameLength && later.length > 0 && later.every((row, i) => equal(row, b.slots[i + 1]));
+  const reliable = !left.invalid && !left.duplicate && !right.invalid && !right.duplicate;
+  const laterIdentitiesPresent = reliable && later.length > 0 && later.every(row => right.rows.has(identity(row)));
+  const preserved = row => equal(row, right.rows.get(identity(row)));
+  const laterPreservedByIdentity = laterIdentitiesPresent && later.every(preserved);
+  const sharedSame = equal(a.outside, b.outside);
+  return {
+    leftTen: a.slots.length === 10, rightTen: b.slots.length === 10, sameLength, firstSame, laterSame,
+    leftInvalidIdentity: left.invalid, rightInvalidIdentity: right.invalid,
+    leftDuplicateIdentity: left.duplicate, rightDuplicateIdentity: right.duplicate,
+    laterIdentitiesPresent, laterPreservedByIdentity,
+    reorderedOnly: sameLength && sharedSame && !(firstSame && laterSame) &&
+      laterPreservedByIdentity && preserved(a.slots[0]),
+    sharedSame, writeAllowed: false
+  };
+}
+
 // 仅证明内嵌世界载荷存在。仅有岛号和天数的演练副本不满足此条件。
 function hasWorld(island) {
   const revisions = island.get('savedWithRevisions');
@@ -170,6 +216,11 @@ function matchesStartup({ slots, outside }, expected) {
   const islands = row.get('_islands');
   if (land < 0 || !Array.isArray(islands) || islands.length > 11) return false;
   const days = row.get('playTimeDays');
+  if (expected === 'trial') {
+    const keys = indexIdentities(slots);
+    return !keys.invalid && !keys.duplicate && outside.get('_currentCampaign') === 'n0' && days === 'n0' &&
+      land === 0 && islands.length === 0;
+  }
   if (expected === 'selector') return days === 'n0' && land >= islands.length;
   if (expected === 'headers') return outside.get('_currentCampaign') === 'n0' && positiveDays(days) &&
     land < islands.length && islands.length <= 5 && islands.every((item, i) => item instanceof Map &&
@@ -205,6 +256,48 @@ function selfTest() {
     { challengeId: 0, playTimeDays: 51, currentLand: 1, _islands: [0, 1].map(land =>
       ({ land, playTimeDays: 1, savedWithRevisions: [], objects: [] })) }, ...Array(9).fill(null)] });
   assert(matchesStartup(parse(drill), 'headers'));
+  const trial = { _currentCampaign: 0, _currentChallenge: 0, campaigns: Array.from({ length: 10 },
+    (_, i) => ({ realStartDateTime: i, biomeIndex: 0, challengeId: 0, playTimeDays: 0, currentLand: 0, _islands: [] })) };
+  const rows = trial.campaigns;
+  const snapshot = campaigns => parse(JSON.stringify({ ...trial, campaigns }));
+  const base = snapshot(rows);
+  const same = {
+    leftTen: true, rightTen: true, sameLength: true, firstSame: true, laterSame: true,
+    leftInvalidIdentity: false, rightInvalidIdentity: false,
+    leftDuplicateIdentity: false, rightDuplicateIdentity: false,
+    laterIdentitiesPresent: true, laterPreservedByIdentity: true, reorderedOnly: false,
+    sharedSame: true, writeAllowed: false
+  };
+  const unmatched = { laterSame: false, laterIdentitiesPresent: false, laterPreservedByIdentity: false };
+  const summary = (right, patch, left = base) => assert.deepEqual(compareSummary(left, right), { ...same, ...patch });
+  summary(base, {});
+  const swapped = snapshot([rows[1], rows[0], ...rows.slice(2)]);
+  summary(swapped, { firstSame: false, laterSame: false, reorderedOnly: true });
+  summary(snapshot([rows[0], ...rows.slice(1).reverse()]), { laterSame: false, reorderedOnly: true });
+  summary({ ...swapped, outside: new Map() }, { firstSame: false, laterSame: false, sharedSame: false });
+  summary(snapshot([{ ...rows[0], days: 1 }, ...rows.slice(1)]), { firstSame: false });
+  summary(snapshot(rows.slice(1)), { firstSame: false, laterSame: false, sameLength: false, rightTen: false });
+  summary(snapshot(rows.slice(0, -1)), { ...unmatched, sameLength: false, rightTen: false });
+  summary(snapshot([rows[0], ...rows.slice(1).reverse().map(row => ({ ...row, days: 1 }))]),
+    { laterSame: false, laterPreservedByIdentity: false });
+  const duplicate = snapshot([...rows.slice(0, -1), rows[0]]);
+  summary(duplicate, { ...unmatched, rightDuplicateIdentity: true });
+  summary(base, { ...unmatched, leftDuplicateIdentity: true }, duplicate);
+  for (const token of ['"1"', 'true', 'null', '-2147483649', '2147483648', '1e-500', '1.0000000000000001']) {
+    const bad = parse(JSON.stringify(trial).replace('"realStartDateTime":1', '"realStartDateTime":' + token));
+    summary(bad, { ...unmatched, rightInvalidIdentity: true });
+    summary(base, { ...unmatched, leftInvalidIdentity: true }, bad);
+    assert(!matchesStartup(bad, 'trial'));
+  }
+  summary(snapshot([...rows.slice(0, -1), null]), { ...unmatched, rightInvalidIdentity: true });
+  summary(snapshot([]), { ...unmatched, leftTen: false, rightTen: false, firstSame: false }, snapshot([]));
+  const precise = n => parse(JSON.stringify(trial).replace('"realStartDateTime":1', '"realStartDateTime":10e-1,"amount":' + n));
+  summary(precise('9007199254740993'), { laterSame: false, laterPreservedByIdentity: false }, precise('9007199254740992'));
+  summary(precise('1e-500'), {}, precise('10e-501'));
+  assert(matchesStartup(parse(JSON.stringify(trial)), 'trial'));
+  assert(!matchesStartup(parse(JSON.stringify({ ...trial, _currentCampaign: 1 })), 'trial'));
+  trial.campaigns[9].realStartDateTime = 0;
+  assert(!matchesStartup(parse(JSON.stringify(trial)), 'trial'));
   assert(!matchesStartup(parse(drill), 'main'));
   for (const bad of [drill.replace('[]', '[1]'), drill.replace('"objects":[]', '"objects":[{}]'),
     drill.replace('"objects"', '"other"'), drill.replace('"land":0', '"land":1')])
@@ -236,15 +329,19 @@ function selfTest() {
 try {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--self-test') selfTest();
+  else if (args[0] === '--compare-summary') {
+    check(args.length === 3);
+    console.log(JSON.stringify(compareSummary(load(args[1]), load(args[2]))));
+  }
   else if (args[0] === '--check-startup') {
-    check(args.length === 3 && ['main', 'selector', 'headers'].includes(args[1]));
+    check(args.length === 3 && ['main', 'selector', 'headers', 'trial'].includes(args[1]));
     const matches = matchesStartup(load(args[2]), args[1]);
     console.log(JSON.stringify({ matches, writeAllowed: false }));
     if (!matches) process.exitCode = 1;
   }
   else if (args.length === 2) console.log(JSON.stringify(compare(load(args[0]), load(args[1]))));
   else {
-    console.error('usage: node audit.mjs LEFT RIGHT | --self-test | --check-startup main|selector|headers SNAPSHOT');
+    console.error('usage: node audit.mjs [--compare-summary] LEFT RIGHT | --self-test | --check-startup main|selector|headers|trial SNAPSHOT');
     process.exitCode = 2;
   }
 } catch {

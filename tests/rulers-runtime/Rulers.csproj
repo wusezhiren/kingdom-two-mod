@@ -1,0 +1,21 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../src/Campaigns/Content.props" />
+  <PropertyGroup>
+    <TargetFramework Condition="'$(GameDir)' != ''">net6.0</TargetFramework>
+    <TargetFramework Condition="'$(GameDir)' == ''">net8.0</TargetFramework>
+    <DefineConstants Condition="'$(GameDir)' == ''">$(DefineConstants);PRIVATE_BLOCK_DRILL</DefineConstants>
+    <OutputType Condition="'$(GameDir)' == ''">Exe</OutputType>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Core>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'core'))</Core>
+    <Interop>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'interop'))</Interop>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Adapters/FiveIslandRulers*.cs" />
+    <Compile Include="../../src/Adapters/FiveIslandPlayerEffects.cs" />
+    <Compile Include="../../src/Models/FiveIslandVoyage.cs;../../src/Models/FiveIslandLayout.cs" />
+    <Compile Include="Interop.cs;Program.cs;Host.cs;../profile-drill/ActivePlayers.cs;../player-runtime/Miriam.cs" Condition="'$(GameDir)' == ''" />
+    <Reference Include="$(Core)/*.dll;$(Interop)/*.dll" Exclude="$(Core)/dobby.dll" Private="false" Condition="'$(GameDir)' != ''" />
+  </ItemGroup>
+</Project>

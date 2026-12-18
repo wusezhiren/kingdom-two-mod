@@ -1,4 +1,4 @@
-// node tests/first-slot-recovery/scale.mjs 0 [main-1213|round-<id>] | --campaign-tests | --profile round-<id> (Node 24, offline only)
+// Node 24, offline only. --profile or --survey round-<id>, --private-blocks or --private-gates round-<export> round-<restart>.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -267,7 +267,7 @@ function checkStartup(path, mode) {
 }
 
 // Verify a completed private launch independently of the Unity JSON reader. No live paths.
-function profile(round) {
+function profile(round, { survey: requireSurvey = false, currentBuild = requireSurvey, autosave = false, previous } = {}) {
   assert(/^round-[a-f0-9]{32}$/.test(round));
   const folder = (...parts) => {
     let dir = tmpdir();
@@ -289,14 +289,21 @@ function profile(round) {
   assert.deepEqual(readdirSync(folder('opencode', 'ktc-menu-trial-1217', round, 'input')), [name]);
   const original = split(readFileSync(before)), seed = split(readFileSync(path));
   const restored = !seed.entry.equals(original.entry);
+  if (requireSurvey) assert(restored);
   compare(before, after, []);
   compare(before, path, restored ? [0] : []);
   checkStartup(before, 'selector');
   checkStartup(path, restored ? 'main' : 'selector');
   if (restored) {
     const donor = readFileSync(file('donor.gz'));
-    const inventory = mainInventory(folder('kingdom-two-mod-flow-20261213-025600-24aa2f6b'));
-    assert.equal(hash(donor), new Map(inventory).get(name));
+    if (previous) {
+      assert(requireSurvey && !autosave && previous.restored && previous.autosave);
+      assert(donor.equals(readFileSync(previous.file(name, 'output'))));
+      assert(readFileSync(before).equals(readFileSync(previous.file(name, 'after', 'saves', 'Release'))));
+    } else {
+      const inventory = mainInventory(folder('kingdom-two-mod-flow-20261213-025600-24aa2f6b'));
+      assert.equal(hash(donor), new Map(inventory).get(name));
+    }
     const first = split(donor).entry;
     assert(seed.entry.equals(first) && original.prefix.equals(seed.prefix) && original.suffix.equals(seed.suffix));
     checkSplice(original.bytes, seed.bytes, original.entry, first);
@@ -307,20 +314,31 @@ function profile(round) {
   assert(data._currentCampaign === 0 && new Set(data.campaigns.map(key)).size === 10);
   assert(restored === (key(data.campaigns[0]) !== key(JSON.parse(original.entry))));
   const log = readFileSync(file('LogOutput.log', 'after', 'logs'), 'utf8');
+  const unity = readFileSync(file('Player.log', 'after', 'saves'), 'utf8');
+  assert(!/^(?:[\w.]+Exception:|Crash!!!)/m.test(unity));
   const events = readFileSync(file('events.txt'), 'utf8');
   const candidate = hash(readFileSync(file('candidate.dll'))).toUpperCase();
+  assert(!/\b(?:primary|cleanup) .+ at /.test(events));
   for (const marker of [`deployed ${candidate}`, 'Steam parent verified count=1', 'close complete',
     'restoreDll verified', 'restoreConfig verified', 'nonlog diff rows: 0', 'auditRound verified',
     `finished: profile startup=${restored ? 'main' : 'selector'} sibling audit passed`]) assert(events.includes(marker));
   assert.deepEqual(readdirSync(folder('opencode', 'ktc-menu-trial-1217', round, 'empty')), []);
-  assert.deepEqual(readdirSync(folder('opencode', 'ktc-menu-trial-1217', round, 'output')), []);
+  const outputs = readdirSync(folder('opencode', 'ktc-menu-trial-1217', round, 'output'));
+  if (!autosave) assert.deepEqual(outputs, []);
+  const owner = log.split(/\r?\n/).filter(line => line.includes('Phase 0 owner verification passed: targets='));
+  assert.equal(owner.length, 1);
+  const legacy = owner[0].includes('targets=20;');
+  assert(!currentBuild || !legacy);
+  assert.equal(owner[0].includes('IslandSaveData.SerializeObjects postfixes=1;'), legacy);
+  assert.equal(owner[0].split('IslandSaveData.Save postfixes=1;').length, 2);
   for (const text of [`Profile drill installed routes=6 restore=${restored ? 'True' : 'False'} private=true`,
-    'owner verification passed: targets=20;',
+    `owner verification passed: targets=${legacy ? 20 : 19};`,
     'Profile drill route=load global=True output=False',
     'Profile drill IO PASS routes=6 inputStable=true outputVerified=true bypass=0',
     'Profile drill paired rows=10 distinct=10 activeFirst=true inputStable=true agentStable=true'])
     assert(log.split(text).length === 2);
-  assert(!/Profile drill failed|Exception|\[Error|installation failed|Profile drill route=.*output=True/.test(log));
+  assert(!/Profile drill failed|Exception|\[Error|installation failed/.test(log));
+  if (!autosave) assert(!/Profile drill route=.*output=True/.test(log));
   if (restored) {
     assert(log.includes('event=loaded-save') && log.includes('program=RunningGame;'));
     assert(!/event=(?:pop-failed|loaded-new)|window=Invalid/.test(log));
@@ -333,6 +351,90 @@ function profile(round) {
       covered |= +step[5];
     }
     assert(covered === 1023 && log.includes('Profile drill menu PASS labels=10 selected=0 confirmed=false'));
+    const rev = BigInt(steps[0][3]);
+    const back = [...log.matchAll(/Phase 0 slot trace sample=\d+\/128 event=Back cancelRequested=true/g)];
+    assert.equal(back.length, 1);
+    assert(back[0].index > steps.at(-1).index);
+    if (requireSurvey) {
+      assert.equal(log.split('Profile drill panel observer installed=True').length, 2);
+      const binding = [...log.matchAll(/Profile drill panel binding PASS labels=10 native=(\d+) writeAllowed=false/g)];
+      assert(binding.length === 1 && +binding[0][1] === data._currentCampaign &&
+        binding[0].index > steps.at(-1).index && binding[0].index < back[0].index);
+      assert(!log.includes('panel binding Rejected'));
+      const loading = autosave ? log.slice(0, back[0].index) : log;
+      const timeline = [...loading.matchAll(/Level timeline seq=(\d+) frame=(\d+) revision=(\d+) event=([\w-]+)([^\r\n]*)/g)];
+      assert.deepEqual(timeline.slice(0, 5).map(t => t[4]),
+        ['cleared', 'pop-ok', 'game-loaded', 'loaded-save', 'campaign-applied']);
+      assert(timeline.every((t, i) => +t[1] === i + 1 && BigInt(t[3]) === rev &&
+        (i < 5 ? t[2] === timeline[0][2] : t[4] === 'tick')));
+      assert([1, 3, 4].every(i => timeline[i][5].includes('bound=True')));
+      const stable = timeline.find((t, i) => i > 5 && t[5].includes('bound=True window=StableRestore terrain=True rechecked=True') &&
+        timeline[i - 1][5].includes('bound=True window=Sampling') && +t[2] === +timeline[i - 1][2] + 1);
+      assert(stable && stable.index < steps[0].index);
+      const survey = [...log.matchAll(/Profile drill survey (.+?) readOnly=true/g)];
+      assert(survey.length === 1 && survey[0].index > timeline[4].index && survey[0].index < steps[0].index);
+      const placed = survey[0][1] === 'PASS island=1 measured=10 planned=10 rebuilt=10 syntheticVoyage=true';
+      const gap = /^blocked stage=capacity measured=10 extraLeft=(\d+) extraRight=(\d+) hypothetical=true minimal=true planned=10 rebuilt=10 syntheticVoyage=true$/.exec(survey[0][1]);
+      assert(placed || gap && (+gap[1] > 0 || +gap[2] > 0));
+      console.log(`PASS read-only panel binding, consecutive frames and 10 measurements, layout=${placed ? 'fits' : 'insufficient space'}`);
+    }
+    assert(!/Phase 0 slot trace .*event=(?:Load|Start|Restart|Create|Switch) /.test(log.slice(steps[0].index)));
+    let last = back[0].index;
+    for (const marker of [`menu back before=${rev} after=${rev + 1n}`,
+      ...(legacy ? [] : ['panel snapshot invalidated by=Back writeAllowed=false']), 'menu continue requested',
+      `menu resumed revision=${rev + 1n} sameWorld=true`, 'menu PASS labels=10 selected=0 confirmed=false']) {
+      const message = 'Profile drill ' + marker;
+      const index = log.indexOf(message);
+      assert(index > last && index === log.lastIndexOf(message));
+      last = index;
+    }
+    if (autosave) {
+      assert(requireSurvey && !legacy && events.includes('private natural save observed after resume'));
+      assert(!/Profile drill route=.*output=True|saveObservation seq=/.test(log.slice(0, last)));
+      const afterMenu = log.slice(last);
+      const land = data.campaigns[0].currentLand;
+      const calls = [...afterMenu.matchAll(/Level timeline seq=\d+ frame=\d+ revision=(\d+) event=island-save-return ([^\r\n]+)/g)];
+      assert.equal(calls.length, 1);
+      assert(BigInt(calls[0][1]) === rev + 1n && calls[0][2].startsWith(`campaign=0 land=${land} challenge=0 `));
+      for (const marker of ['point=IslandSaveReturned ', 'point=SaveReturned ', 'point=GameCallback ', 'point=GlobalCallbackWrapper ',
+        'Profile drill route=async global=True output=True']) assert.equal(afterMenu.split(marker).length, 2);
+      assert.equal((afterMenu.match(/Profile drill route=.*output=True/g) ?? []).length, 1);
+      assert(/point=GameCallback .*result=saveSuccessFlag request=unknown firstSave=unknown/.test(afterMenu));
+      assert(/point=GlobalCallbackWrapper .*result=saveSuccessFlag request=unknown firstSave=unknown/.test(afterMenu));
+      assert(!/result=saveFailureFlag|candidatePath=sameSnapshots/.test(afterMenu));
+      assert.deepEqual(outputs, [name]);
+      const output = file(name, 'output');
+      checkStartup(output, 'main');
+      const raw = split(readFileSync(output));
+      const measured = JSON.parse(raw.bytes);
+      assert(measured._currentCampaign === 0 && measured.campaigns[0].currentLand === land);
+      assert.deepEqual(measured.campaigns.map(key), data.campaigns.map(key));
+      assert.notDeepEqual(measured.campaigns[0]._islands[land], data.campaigns[0]._islands[land]);
+      // 共享文件被原版整体重写。保留严格验收入口，单独验证这个失败样本的首项拼接。
+      if (autosave === 'strict') {
+        compare(path, output, [0]);
+        console.log('PASS native output preserves nine siblings and shared fields');
+      } else {
+        assert.equal(autosave, 'splice');
+        const delta = JSON.parse(execFileSync(process.execPath, [audit, path, output], { encoding: 'utf8', stdio: 'pipe' }));
+        assert.deepEqual(delta.campaignsLengths, [10, 10]);
+        assert(delta.changedIndices.includes(0) && (delta.changedIndices.length > 1 || delta.outsideChanged));
+        checkSplice(seed.bytes, raw.bytes, seed.entry, raw.entry, false);
+        console.log(`REJECT whole native output: changed siblings=${delta.changedIndices.length - 1} shared=${delta.outsideChanged}`);
+        isolated(dir => {
+          const staged = join(dir, name);
+          const merged = Buffer.concat([seed.prefix, raw.entry, seed.suffix]);
+          checkSplice(seed.bytes, merged, seed.entry, raw.entry);
+          checkSplice(merged, seed.bytes, raw.entry, seed.entry);
+          writeFileSync(staged, gzipSync(merged), { flag: 'wx' });
+          compare(path, staged, [0]);
+          checkStartup(staged, 'main');
+          const restored = split(readFileSync(staged));
+          assert(restored.entry.equals(raw.entry) && Buffer.concat([restored.prefix, seed.entry, restored.suffix]).equals(seed.bytes));
+        });
+        console.log('PASS isolated first-entry splice, exact siblings and shared fields, world payload and reverse recovery');
+      }
+    }
     const trace = fileURLToPath(new URL('../slot-trace/bin/Release/net8.0/SlotTrace.Tests.dll', import.meta.url));
     const windows = execFileSync(process.env.DOTNET || 'dotnet', [trace, '--slot-windows', file('LogOutput.log', 'after', 'logs')],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split(/\r?\n/).map(line => JSON.parse(line));
@@ -341,6 +443,110 @@ function profile(round) {
       f.Revision === +steps[0][3] && f.Batch === +steps[0][4])));
   } else assert(log.includes('Five-island carousel screen=BiomeSelect ') && !log.includes('Profile drill menu '));
   console.log(`PASS private ${restored ? 'restore' : 'selector'}: input, 10 ordered identities, exact siblings and live audit`);
+  return { restored, log, events, candidate, file, autosave };
+}
+
+// An advisory extension alone cannot pass. The placement must be remeasured in a separate scene.
+function privateTrace(round, sceneOnly) {
+  const { log } = profile(round, { survey: true, autosave: 'splice' });
+  const attempts = [...log.matchAll(/Profile drill start layout PASS attempts=(\d+) originalBounds=(true|false) planned=10 rebuilt=10 readOnly=true/g)];
+  assert(attempts.length === 1 && +attempts[0][1] >= 1 && +attempts[0][1] <= 64);
+  const original = attempts[0][2] === 'true';
+  const advice = [...log.matchAll(/Profile drill start layout unavailable attempts=64 originalBounds=true extraLeft=(\d+) extraRight=(\d+) readOnly=true/g)];
+  assert.equal(log.split('Profile drill start layout ').length, original ? 2 : 3);
+  assert.equal(advice.length, original ? 0 : 1);
+  const baseline = /Profile drill survey blocked stage=capacity measured=10 extraLeft=(\d+) extraRight=(\d+) /.exec(log);
+  assert.equal(!!baseline, +attempts[0][1] > 1);
+  if (!original) {
+    const extra = +advice[0][1] + +advice[0][2];
+    assert(+attempts[0][1] === 64 && baseline && extra > 0 && extra <= +baseline[1] + +baseline[2]);
+    assert(baseline.index < advice[0].index && advice[0].index < attempts[0].index);
+  }
+  const release = 'Profile drill isolated scene PASS staged=10 rebuilt=10 inactive=true released=true sourceStable=true';
+  assert(!/Scene drill (?:failed|cleanup failed)/.test(log));
+  assert(attempts[0].index < log.indexOf('Scene drill unloaded') &&
+    log.indexOf('Scene drill unloaded') < log.indexOf(release) && log.indexOf(release) === log.lastIndexOf(release) &&
+    log.indexOf(release) < log.indexOf('Profile drill campaign button'));
+  const paused = log.indexOf('Profile drill survey-paused stable=true');
+  assert(log.indexOf('Profile drill menu requested') >= 0 && log.indexOf('Profile drill menu requested') < paused &&
+    paused < attempts[0].index);
+  console.log('PASS isolated survey scene, 10 inactive clones, reverse rebuild and release, original bounds fit=' + original);
+  if (sceneOnly) return;
+  assert(!log.includes('Profile drill natural rejected'));
+  let last = -1;
+  for (const message of ['Profile drill natural observer installed=true private=true', attempts[0][0],
+    'Profile drill menu PASS labels=10 selected=0 confirmed=false', 'point=IslandSaveReturned ',
+    'point=SaveReturned ', 'Profile drill route=async global=True output=True', 'point=GlobalCallbackWrapper ',
+    'Profile drill natural PASS scope=private asynchronous=true closure=true task=true readback=true writeAllowed=false']) {
+    const pos = log.indexOf(message);
+    assert(pos > last && pos === log.lastIndexOf(message));
+    last = pos;
+  }
+  console.log('PASS private asynchronous save trace, closure and task readback');
+}
+
+function autosaveRestart(first, second) {
+  assert(first !== second);
+  const previous = profile(first, { survey: true, autosave: 'splice' });
+  const resumed = profile(second, { survey: true, previous });
+  assert(previous.candidate === resumed.candidate);
+  const ids = [previous, resumed].map(({ events }) => {
+    const rows = [...events.matchAll(/ pid (\d+) start /g)];
+    assert(rows.length === 1 && events.includes(`owner=${rows[0][1]} session=`));
+    return rows[0][1];
+  });
+  assert.notEqual(ids[0], ids[1]);
+  console.log('PASS independent Steam restart from the prior private autosave first entry, ten panel identities rechecked');
+}
+
+function privateBlocks(first, second, gates) {
+  assert(first !== second);
+  const a = profile(first, { currentBuild: gates }), b = profile(second, { currentBuild: gates });
+  assert(!a.restored && !b.restored && a.candidate === b.candidate);
+  function processId({ events, log }) {
+    const ids = [...events.matchAll(/ pid (\d+) start /g)];
+    assert(ids.length === 1 && events.includes(`owner=${ids[0][1]} session=`));
+    assert(!/Inactive probe blocked|Scene drill failed|activeScene="main"/.test(log));
+    for (const marker of ['Inactive probe rebuilt item=core.portal count=6 nativeIds=true detached=true',
+      'Inactive probe rebuilt item=extras.cerberus count=1 nativeIds=true detached=true',
+      'Inactive probe complete regularClosed=true cerberusUnsolved=true']) assert.equal(log.split(marker).length, 2);
+    return +ids[0][1];
+  }
+  const exported = processId(a);
+  assert(exported !== processId(b));
+  const packet = JSON.parse(readFileSync(a.file('world-fixture.json')));
+  assert(packet.Pid === exported && packet.Version === 1 && packet.Round.replaceAll('-', '') === first.slice(6));
+  assert(!/World restart PASS|Gate restart PASS/.test(a.log) && !/World roster PASS|Gate roster PASS|Block stream PASS/.test(b.log));
+  assert.equal(a.log.split('Block stream PASS ').length, 21);
+  assert.equal(a.log.split('Primary restore PASS ').length, 11);
+  assert.equal(a.log.split('Gate roster PASS ').length, gates ? 3 : 1);
+  const routes = [...a.log.matchAll(/World roster PASS second=([23]) visits=5 returns=5 payload=WorldData pending=14 isolated=true/g)];
+  assert.deepEqual(routes.map(m => +m[1]), [2, 3]);
+  let start = 0;
+  for (const route of routes) {
+    const segment = a.log.slice(start, route.index);
+    const rows = [...segment.matchAll(/Primary restore PASS island=(\d+) placed=(\d+) reloaded=(\d+) returned=(\d+) repeat=0 inactive=true syntheticTerrain=true/g)];
+    const counts = +route[1] === 2 ? [8, 10, 8, 8, 6] : [8, 9, 9, 8, 6];
+    const retired = gates && +route[1] === 3 ? 8 : 0;
+    if (gates) assert.equal(segment.split(`Gate roster PASS second=${route[1]} captured=18 retired=${retired} rebuilt=${18 - retired}`).length, 2);
+    assert.deepEqual(rows.map(m => +m[1]).sort(), [1, 2, 3, 4, 5]);
+    for (const [, island, placed, reloaded, returned] of rows) {
+      const initial = gates ? [0, 2, 4, 6, 6][island - 1] : 0;
+      const remaining = initial - (retired && initial ? 2 : 0);
+      const count = counts[island - 1] + initial;
+      assert(+placed === count && +reloaded === count && +returned === counts[island - 1] - 1 + remaining);
+      for (const [n, portals] of [[count, initial], [+returned, remaining]]) {
+        const components = 2 * n - [3, 4, 3, 4, 1][island - 1] + portals;
+        assert.equal(segment.split(`Block stream PASS island=${island} objects=${n} nativeComponents=${components} revisions=1 detached=true nativeIds=true`).length, 2);
+      }
+    }
+    start = route.index + route[0].length;
+  }
+  assert.equal(b.log.split('Gate restart PASS ').length, gates ? 2 : 1);
+  if (gates) assert(b.log.includes('Gate restart PASS retired=8 rebuilt=10'));
+  assert.equal(b.log.split(`World restart PASS islands=5 rebuilt=${gates ? 45 : 35} picked=14 repeat=0 simulatedCompletion=true isolated=true`).length, 2);
+  console.log(gates ? 'PASS two routes, 58 primaries each, 45 on restart with 10 gates and 8 retired' :
+    'PASS private block fixtures: two routes, 40 primaries each, 35 on restart, six closed gates checked separately');
 }
 
 // Optional full-directory integration: accept only a captured, pre-launch fixture under TEMP.
@@ -590,8 +796,15 @@ function drill(dir, index, run, round, native = false) {
 
 try {
   const [, , index, round] = process.argv;
-  if (index === '--profile' && process.argv.length === 4) {
-    profile(round);
+  if ((index === '--private-blocks' || index === '--private-gates') && process.argv.length === 5) {
+    privateBlocks(round, process.argv[4], index === '--private-gates');
+  } else if (['--private-scene', '--private-trace'].includes(index) && process.argv.length === 4) {
+    privateTrace(round, index === '--private-scene');
+  } else if (index === '--autosave-restart' && process.argv.length === 5) {
+    autosaveRestart(round, process.argv[4]);
+  } else if (['--profile', '--survey', '--autosave', '--autosave-splice'].includes(index) && process.argv.length === 4) {
+    profile(round, { survey: index !== '--profile',
+      autosave: index === '--autosave' ? 'strict' : index === '--autosave-splice' ? 'splice' : false });
   } else if (index === '--restart-pair' && process.argv.length === 5) {
     isolated(dir => restartPair(dir, round, process.argv[4]));
     console.log('PASS paired Steam drills: distinct PIDs, same DLL, backup, receipt, progress, 9 detached windows and live baseline');
@@ -614,6 +827,6 @@ try {
     console.log('PASS restore: decompressed bytes identical, audit clean, replay rejected, cleanup complete');
   }
 } catch {
-  console.error('Offline drill failed (expected 0 [snapshot], --profile round-<id>, --native-copy round-<id>, --restart-pair round-<id> round-<id> or --campaign-tests)');
+  console.error('Offline drill failed (expected 0 [snapshot], --profile/--survey/--autosave/--autosave-splice/--private-scene/--private-trace/--native-copy round-<id>, --autosave-restart/--private-blocks/--private-gates/--restart-pair round-<id> round-<id> or --campaign-tests)');
   process.exitCode = 1;
 }

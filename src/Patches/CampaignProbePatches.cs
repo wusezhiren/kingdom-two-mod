@@ -71,19 +71,15 @@ internal static partial class CampaignProbePatches
             var callbackType = typeof(Game).GetNestedType("__c", BindingFlags.Public | BindingFlags.NonPublic);
             var closure = typeof(GlobalSaveData).GetNestedType("__c__DisplayClass90_0", BindingFlags.Public | BindingFlags.NonPublic);
             if (callbackType is null || closure is null) return false;
-            var serialize = typeof(IslandSaveData).GetMethod("SerializeObjects",
-                BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly | BindingFlags.ExactBinding,
-                null, new[] { typeof(Il2CppSystem.Nullable<int>) }, null);
-            if (serialize is null || serialize.IsGenericMethod || serialize.ReturnType != typeof(void)) return false;
+            var island = FindIslandSave();
             var save = FindTarget(typeof(GlobalSaveData), "SaveAsync", typeof(Il2CppSystem.Action<Coatsink.Common.SaveLoadResult>));
             var callback = FindTarget(callbackType, "__Run_b__124_8", typeof(Coatsink.Common.SaveLoadResult));
             // 原生 0x060040CB 为传给 Filer 的包装回调；跳过保存时可直接调用原委托。
             var wrapper = FindTarget(closure, "_SaveAsync_b__0", typeof(Coatsink.Common.SaveLoadResult));
-            if (!SaveInterop.Matches(module, serialize, save, callback, wrapper)) return false;
-            var serialized = FindPostfix(nameof(AfterSerialized));
+            if (!SaveInterop.Matches(module, island, save, callback, wrapper)) return false;
             var returned = FindPostfix(nameof(AfterSaveReturned));
             var completed = FindPostfix(nameof(AfterGameCallback));
-            whitelist.Add(serialize, serialized);
+            whitelist.Add(island, FindPostfix(nameof(AfterIslandSave)));
             whitelist.Add(save, returned);
             whitelist.Add(callback, completed);
             whitelist.Add(wrapper, FindPostfix(nameof(AfterGlobalCallbackWrapper)));
@@ -169,7 +165,7 @@ internal static partial class CampaignProbePatches
     private static void ObserveApply(CampaignSaveData instance)
     {
 #if LEVEL_OBSERVATION
-        ObserveLevel("campaign-applied");
+        ObserveLevel("campaign-applied", campaign: instance);
 #endif
         var session = Volatile.Read(ref _session);
         if (session is null) return;
@@ -290,13 +286,35 @@ internal static partial class CampaignProbePatches
         return ProbeSampling.Structure.Describe(ids, stable);
     }
 
-    private static void AfterSerialized()
+    private static MethodInfo FindIslandSave()
     {
-        try { ObserveSave(SavePoint.Serialized); } catch (Exception) { }
+        var save = typeof(IslandSaveData).GetMethod(nameof(IslandSaveData.Save),
+            BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly | BindingFlags.ExactBinding,
+            null, new[] { typeof(int), typeof(int), typeof(int) }, null);
+        return save != null && !save.IsGenericMethod && save.ReturnType == typeof(void)
+            ? save : throw new MissingMethodException();
+    }
+
+    private static void AfterIslandSave(int __0, int __1, int __2)
+    {
+        try
+        {
+#if LEVEL_OBSERVATION
+            OnIslandSave(__0, __1, __2);
+#endif
+#if PROFILE_DRILL
+            ProfileDrill.ObserveIsland(new(__0, __1, __2));
+#endif
+            ObserveSave(SavePoint.IslandSaveReturned, island: new(__0, __1, __2));
+        }
+        catch (Exception) { }
     }
 
     private static void AfterSaveReturned(GlobalSaveData __instance)
     {
+#if PROFILE_DRILL
+        try { ProfileDrill.ObserveReturn(__instance); } catch (Exception) { }
+#endif
         try { ObserveSave(SavePoint.SaveReturned, __instance); } catch (Exception) { }
     }
 
@@ -307,25 +325,32 @@ internal static partial class CampaignProbePatches
     }
 
     // 包装器内部会先调用原委托；此 Postfix 可能晚于 GameCallback，也可能缺席。
-    private static void AfterGlobalCallbackWrapper(Coatsink.Common.SaveLoadResult __0)
+    private static void AfterGlobalCallbackWrapper(Coatsink.Common.SaveLoadResult __0
+#if PROFILE_DRILL
+        , GlobalSaveData.__c__DisplayClass90_0 __instance
+#endif
+    )
     {
+#if PROFILE_DRILL
+        try { ProfileDrill.ObserveWrapper(__instance.Pointer, (uint)__0); } catch (Exception) { }
+#endif
         try { ObserveSave(SavePoint.GlobalCallbackWrapper, flags: (int)__0); } catch (Exception) { }
     }
 
     private static void ObserveSave(SavePoint point, GlobalSaveData? receiver = null, int? challenge = null, int? flags = null,
-        CampaignSaveData? created = null, int? index = null, Action? observeCreation = null)
+        CampaignSaveData? created = null, int? index = null, Action? observeCreation = null,
+        SaveObservation.IslandCall? island = null)
     {
         var session = Volatile.Read(ref _session);
         if (session?.Saves is not { Exhausted: false } saves) return;
 #if LEVEL_OBSERVATION
-        if (point == SavePoint.Serialized) ObserveLevel("serialize-return");
         if (point == SavePoint.SaveReturned) ObserveLevel("global-save-return");
 #endif
         SaveObservation.Context Read()
         {
             if (point == SavePoint.Created && (index != 0 || challenge != 0 || created is null))
                 return new(challenge, null, null);
-            return ReadSaveContext(receiver, point != SavePoint.Serialized, created);
+            return ReadSaveContext(receiver, point != SavePoint.IslandSaveReturned, created);
         }
         bool Emit(string line)
         {
@@ -334,7 +359,8 @@ internal static partial class CampaignProbePatches
             if (ReferenceEquals(session, Volatile.Read(ref _session))) observeCreation?.Invoke();
             return logged;
         }
-        saves.Record(point, flags: flags, read: point is SavePoint.GameCallback or SavePoint.GlobalCallbackWrapper ? null : Read, emit: Emit);
+        saves.Record(point, flags: flags, read: point is SavePoint.GameCallback or SavePoint.GlobalCallbackWrapper ? null : Read,
+            emit: Emit, island: island);
     }
 
     // 管理器在启动页也可能常驻。只读两个原生后备字段，不调用可能创建替身的公开属性。
@@ -349,7 +375,10 @@ internal static partial class CampaignProbePatches
         return pointer;
     }
 
-    // 仅为返回时普通战役字段快照；不是 SerializeObjects 的实参、目标岛或 UI 槽位。
+#if PROFILE_DRILL
+    internal static SaveObservation.Context ReadPrivateContext() => ReadSaveContext(null, false, null);
+#endif
+    // 返回时普通战役字段快照。岛屿保存的三个实参由 SaveObservation 另行核验。
     private static SaveObservation.Context ReadSaveContext(GlobalSaveData? receiver, bool requireReceiver, CampaignSaveData? created)
     {
         if (ReadManagerWithoutStubs() is not { } manager) return default;
@@ -367,7 +396,7 @@ internal static partial class CampaignProbePatches
 
     private static void AfterCreate(int __0, int __1, CampaignSaveData __result, GlobalSaveData __instance)
     {
-#if NATIVE_SLOT_DRILL
+#if NATIVE_SLOT_DRILL || PRIVATE_BLOCK_DRILL
         if (KingdomThreeIslands.Core.NativeSlotDrill.ObserveDetachedCreate(__instance, __0, __1, __result)) return;
 #endif
         try { ObserveCreated(__0, __1, __result, __instance); }

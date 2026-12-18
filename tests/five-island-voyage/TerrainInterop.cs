@@ -23,8 +23,10 @@ namespace UnityEngine
     {
         internal SceneManagement.Scene scene = SceneManagement.SceneManager.Active;
         internal bool activeInHierarchy = true;
+        internal BoxCollider2D[] colliders = [];
+        internal T[] GetComponents<T>() => colliders.OfType<T>().ToArray();
     }
-    internal sealed class Ground(int id)
+    internal sealed class BoxCollider2D(int id)
     {
         internal readonly GameObject gameObject = new();
         internal readonly Transform transform = new();
@@ -39,8 +41,8 @@ internal sealed class Level
     internal static bool isGenerating;
     internal readonly UnityEngine.GameObject gameObject = new();
     internal readonly UnityEngine.Transform transform = new() { localToWorldMatrix = new(80, 2) };
-    internal UnityEngine.Ground _groundCollider = new(47);
-    internal UnityEngine.Ground GroundCollider => _groundCollider;
+    internal UnityEngine.BoxCollider2D _groundCollider = new(47);
+    internal UnityEngine.BoxCollider2D GroundCollider => _groundCollider;
     internal UnityEngine.GameObject ground;
     internal bool isActiveAndEnabled => gameObject.activeInHierarchy;
     internal int levelWidth = 400;

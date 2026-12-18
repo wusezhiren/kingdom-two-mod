@@ -110,6 +110,17 @@ export function validateFormat(input) {
   return guarded(() => { scan(unpack(input)); return true; });
 }
 
+// Serialized components and progress markers are JSON inside strings. Apply the
+// same duplicate-key, size and nesting checks before JSON.parse loses evidence.
+export function validateObject(text) {
+  return guarded(() => {
+    requireValid(typeof text === 'string' && text.length <= expanded);
+    const wrapped = scan('{"campaigns":[' + text + ']}', 0);
+    requireValid(wrapped.count === 1);
+    return true;
+  });
+}
+
 // External attestations, not authentication. Request and proof must agree;
 // array index and native slot are distinct coordinates, neither inferred.
 function verify(request, proof, purpose) {

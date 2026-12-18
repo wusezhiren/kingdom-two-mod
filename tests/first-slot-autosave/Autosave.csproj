@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../src/Campaigns/Content.props" />
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Models/FiveIslandWorldInventory.cs;../../src/Models/FiveIslandBackfill.cs" />
+    <Compile Include="../../src/Models/FirstSlotBackupCoverage.cs" />
+    <Compile Include="../../src/Core/PrivateSaveTrace.cs;../../src/Models/FirstSlotAsyncCandidate.cs" />
+    <Compile Include="../../src/Core/FirstSlotRequestTrace.cs;../../src/Core/SaveObservation.cs;../../src/Core/ProbeSampling.cs;../../src/Core/SlotTrace.cs;../../src/Core/SlotPairing.cs" />
+    <Compile Include="../../src/Models/FirstSlotAutosave.cs;../../src/Models/FirstSlotNativeSaveResultClassifier.cs;../../src/Models/FirstSlotSpliceVerifier.cs" />
+    <Compile Include="../../src/Models/FirstSlotWritePolicy.cs;../../src/Models/FirstSlotSaveAdapter.cs;../../src/Models/FirstSlotOperationPlan.cs;../../src/Models/FirstSlotSession.cs;../../src/Models/FirstSlotTransactionCoordinator.cs" />
+    <Compile Include="../../src/Models/FiveIslandResumeIdentity.cs;../../src/Models/FiveIslandVoyage.cs;../../src/Models/FiveIslandLayout.cs;../../src/Models/FiveIslandProgressDocument.cs;../../src/Models/FiveIslandNativeProgress.cs" />
+  </ItemGroup>
+</Project>

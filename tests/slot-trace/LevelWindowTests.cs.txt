@@ -19,7 +19,7 @@ internal static class LevelWindowTests
         Expect(2, data, Sampling);
         Expect(4, data, Sampling);
         Expect(5, data, StableNew);
-        window.Event("serialize-return");
+        window.Event("island-save-return");
         Expect(6, data, Sampling);
         Expect(7, data with { Registered = 25 }, Sampling);
         Expect(8, data with { Ids = 19 }, Waiting);
@@ -52,6 +52,41 @@ internal static class LevelWindowTests
             window.Event(popFirst ? "loaded-save" : "loaded-new");
             Expect(22, data, Invalid);
         }
-        Console.WriteLine("Level sampling: new, restore in either order, registry, terrain, frame gaps, failure and reset passed");
+        var active = new LevelWindow.World(13, 1, 2, 4, 5, 6, 0, 7, 8, 9);
+        void Load(LevelWindow.World? popped, int frame = 423)
+        {
+            window.Reset();
+            window.Event("pop-ok", frame, popped);
+            window.Event("game-loaded");
+            window.Event("loaded-save", 423, active);
+        }
+        Load(active);
+        if (!window.TryApply(423, active) || !window.CheckWorld(active)) throw new Exception("dropped same-frame restore");
+        Expect(424, data, Sampling);
+        Expect(425, data, StableRestore);
+        if (window.TryApply(423, active)) throw new Exception("repeated apply");
+        Expect(426, data, Waiting);
+        foreach (var other in new LevelWindow.World?[] { null, default(LevelWindow.World), active with { Revision = 14 },
+            active with { Root = 11 }, active with { Rows = 11 }, active with { Version = 11 }, active with { Campaign = 11 },
+            active with { Island = 11 }, active with { Land = 1 }, active with { Game = 11 }, active with { Level = 11 },
+            active with { Scene = 11 } })
+        {
+            Load(other);
+            if (window.TryApply(423, active)) throw new Exception("wrong pop receiver");
+            Load(active);
+            if (window.TryApply(423, other)) throw new Exception("wrong apply receiver");
+            Load(active);
+            if (!window.TryApply(423, active) || window.CheckWorld(other) || window.CheckWorld(active))
+                throw new Exception("world changed and changed back");
+            Expect(425, data, Invalid);
+        }
+        Load(active, 422);
+        if (window.TryApply(423, active)) throw new Exception("late load");
+        Load(active);
+        if (window.TryApply(424, active)) throw new Exception("late apply");
+        Load(active);
+        window.Event("pop-failed");
+        if (window.TryApply(423, active)) throw new Exception("failed restore crossed apply");
+        Console.WriteLine("Level sampling: new, restore, active identity, same-frame apply, registry, terrain and reset passed");
     }
 }

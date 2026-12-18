@@ -7,6 +7,17 @@ namespace KingdomThreeIslands.Adapters;
 // Trusted resource names only. Never invoke ComputeDimensions or change a prefab's unlock state.
 internal static class LevelBlockReader
 {
+    private const string ThorBlock = "norselands/Puzzle Thor Norselands_Norselands_Blocks";
+    private const string RaBlock = "egypt/quests/Staff_Of_Ra_Blocks_Egypt";
+
+    internal static GameObject FirstIslandArtifact(bool hammer)
+    {
+        GameObject? block = null;
+        if (ReadBlock(hammer ? ThorBlock : RaBlock, null, root => block = root) == null ||
+            block == null || block.GetComponent<LevelBlock>() == null) throw new InvalidDataException();
+        return block;
+    }
+
     internal static void BindClassic(TemplateRegistry registry, Action<string>? trace = null,
         Action<string, GameObject>? onMeasured = null)
     {
@@ -45,7 +56,7 @@ internal static class LevelBlockReader
         Steed("CatCart", "Freya");
         Steed("DayNight", "Hrimfaxe");
         Steed("Sleipnir", "Sleipnir");
-        Artifact(registry, onMeasured, "extras.thor", "norselands/Puzzle Thor Norselands_Norselands_Blocks");
+        Artifact(registry, onMeasured, "extras.thor", ThorBlock);
         Artifact(registry, onMeasured, "extras.heimdall", "norselands/PuzzleHeimdallNorselands_Norselands_Blocks");
         Artifact(registry, onMeasured, "extras.hel", "norselands/Puzzle Hel Norselands_Norselands_Blocks");
         Interactive(registry, onMeasured, "building", "extras.potion-house", "norselands/ShopBerserker_Norselands");
@@ -62,7 +73,7 @@ internal static class LevelBlockReader
 
     internal static void BindEgyptian(TemplateRegistry registry, Action<string, GameObject> onMeasured)
     {
-        Artifact(registry, onMeasured, "extras.ra", "egypt/quests/Staff_Of_Ra_Blocks_Egypt");
+        Artifact(registry, onMeasured, "extras.ra", RaBlock);
         Artifact(registry, onMeasured, "extras.anubis", "egypt/quests/Falil_Of_Anubis_Blocks_Egypt");
     }
 

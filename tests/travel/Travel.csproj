@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../src/Campaigns/Content.props" />
+  <PropertyGroup>
+    <TargetFramework Condition="'$(GameDir)' != ''">net6.0</TargetFramework>
+    <DefineConstants Condition="'$(GameDir)' != ''">$(DefineConstants);PRIVATE_BLOCK_DRILL</DefineConstants>
+    <TargetFramework Condition="'$(GameDir)' == ''">net8.0</TargetFramework>
+    <OutputType Condition="'$(GameDir)' == ''">Exe</OutputType>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Core>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'core'))</Core>
+    <Interop>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'interop'))</Interop>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Adapters/FiveIslandTravel*.cs;../../src/Adapters/CampaignProgressAdapter.cs" />
+    <Compile Include="../../src/Models/FirstSlotSpliceVerifier.cs;../../src/Models/FirstSlotWritePolicy.cs;../../src/Models/FirstSlotOperationPlan.cs;../../src/Models/FirstSlotSaveAdapter.cs;../../src/Models/FirstSlotTransactionCoordinator.cs;../../src/Models/FirstSlotSession.cs" />
+    <Compile Include="../../src/Models/FiveIslandResumeIdentity.cs;../../src/Models/FiveIslandVoyage.cs;../../src/Models/FiveIslandLayout.cs;../../src/Models/FiveIslandProgressDocument.cs;../../src/Models/FiveIslandNativeProgress.cs" />
+    <Compile Include="Interop.cs;Program.cs" Condition="'$(GameDir)' == ''" />
+    <Compile Include="../../src/Adapters/FiveIslandGeneration*.cs" Condition="'$(GameDir)' != ''" />
+    <Compile Include="../profile-drill/TravelHooks.cs;HookHost.cs" Condition="'$(GameDir)' != ''" />
+    <Reference Include="$(Core)/*.dll;$(Interop)/*.dll" Exclude="$(Core)/dobby.dll" Private="false" Condition="'$(GameDir)' != ''" />
+  </ItemGroup>
+</Project>

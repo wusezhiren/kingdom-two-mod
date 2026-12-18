@@ -40,6 +40,42 @@ internal sealed class FiveIslandCarousel(ManualLogSource log)
         Loader._Inst?._biomeSelect?.Pointer == _menu.Pointer;
 #endif
     internal sealed record Selection(IntPtr Menu, IntPtr Choices, int Center, int Difficulty, long Revision, long SlotRevision);
+#if PRIVATE_BLOCK_DRILL
+    private Selection? _committed;
+    private bool _submitted;
+    internal static bool AttachedTo(BiomeSelect menu) => _active is { } self && self._menu == menu &&
+        self._rows != null && self._rows.Pointer == menu._filteredBiomeSelectors?.Pointer && self._item != null;
+    internal static bool Centered(BiomeSelect menu) => AttachedTo(menu) && _active!.IsCenter(menu) &&
+        menu._selectedBiome == Marker;
+
+    // Hold a reversible choice while native skins use the classic art set. The
+    // carousel identity is the actual card, never the temporary biome number.
+    private Selection? SkinSelection()
+    {
+        var menu = _menu;
+        if (menu == null || !menu.IsShown || !menu.isActiveAndEnabled || menu._pauseInput ||
+            menu._isChallenge || !Application.isFocused || menu._activeScreen != BiomeSelect.Screen.SkinSelect ||
+            menu._selectedBiome != BiomeHolder.OakAndBirchBiomeIndex || !IsCenter(menu) ||
+            Loader._Inst?._biomeSelect?.Pointer != menu.Pointer || menu._filteredSkinSelectors == null ||
+            (uint)menu._activeSkinSelectorIndex >= menu._filteredSkinSelectors.Count) return null;
+        var skin = menu._filteredSkinSelectors[menu._activeSkinSelectorIndex];
+        if (skin == null || menu._lockedSkinSelectors?.Contains(skin) == true) return null;
+        return DifficultyChoice(menu);
+    }
+
+    private void ReturnToDifficulty(BiomeSelect menu)
+    {
+        _committed = null;
+        _choiceRevision++;
+        _difficulty = true;
+        menu.BiomeSelected = false;
+        menu.SkinSelected = false;
+        menu._selectedBiome = Marker;
+        menu._targetScreenY = _homeY + menu._screenScrollDist;
+        menu._activeScreen = BiomeSelect.Screen.DifficultySelect;
+        Trace("private skins back");
+    }
+#endif
 
     private static void ChangingDifficulty(BiomeSelect __instance)
     {
@@ -53,6 +89,11 @@ internal sealed class FiveIslandCarousel(ManualLogSource log)
         if (menu == null || !DifficultyVisible || !menu.isActiveAndEnabled || menu._pauseInput || menu._isChallenge ||
             menu._selectedBiome != Marker || !IsCenter(menu) || Loader._Inst?._biomeSelect?.Pointer != menu.Pointer)
             return null;
+        return DifficultyChoice(menu);
+    }
+
+    private Selection? DifficultyChoice(BiomeSelect menu)
+    {
         var choices = menu._difficultySelectorsList;
         int center = menu._activeDifficultySelectorIndex;
         var level = menu._selectedDifficultyIndex;
@@ -116,10 +157,33 @@ internal sealed class FiveIslandCarousel(ManualLogSource log)
     // let a synthetic biome reach DLC, skin selection or campaign creation.
     private static bool Vertical(BiomeSelect __instance, int __0)
     {
+#if PRIVATE_BLOCK_DRILL
+        // Do not launch any official card through the private five-island writer,
+        // including input arriving before Attach or after a menu reset.
+        if (__0 < 0 && ProfileDrill.PrivateIslandLauncher &&
+            (!AttachedTo(__instance) || !_active!.IsCenter(__instance) || __instance._isChallenge)) return false;
+#endif
         if (_active is not { } self || self._menu == null || self._menu.Pointer != __instance.Pointer) return true;
         try
         {
             var menu = __instance;
+#if PRIVATE_BLOCK_DRILL
+            if (self._committed is { } choice && choice.Menu == menu.Pointer)
+            {
+                if (self._submitted || menu._pauseInput || !Application.isFocused) return false;
+                if (__0 > 0 && self.IsCenter(menu) && menu._activeScreen is
+                    BiomeSelect.Screen.SkinSelect or BiomeSelect.Screen.DifficultySelect)
+                {
+                    self.ReturnToDifficulty(menu);
+                    return false;
+                }
+                if (__0 >= 0 || self.SkinSelection() != choice ||
+                    !ProfileDrill.ConfirmIslandChoice(menu, choice, self.SkinSelection, true)) return false;
+                self._submitted = true;
+                self.TraceConfirmation(choice);
+                return true;
+            }
+#endif
             if (self._difficulty)
             {
                 if (__0 > 0 && menu._activeScreen == BiomeSelect.Screen.DifficultySelect)
@@ -130,6 +194,21 @@ internal sealed class FiveIslandCarousel(ManualLogSource log)
                 }
                 else if (__0 < 0 && self._trial == null && Application.isFocused)
                 {
+#if PRIVATE_BLOCK_DRILL
+                    if (ProfileDrill.AwaitingIslandChoice)
+                    {
+                        if (self.ReadSelection() is not { } chosen ||
+                            !ProfileDrill.ConfirmIslandChoice(menu, chosen, self.ReadSelection, false)) return false;
+                        // The selected card remains the custom card. Native skin and
+                        // resource loading require a supported art set, never Marker.
+                        self._committed = chosen;
+                        self._difficulty = false;
+                        menu._selectedBiome = BiomeHolder.OakAndBirchBiomeIndex;
+                        menu.PopulateSkins();
+                        self.Trace($"private skins ready={menu._filteredSkinSelectors != null && (uint)menu._activeSkinSelectorIndex < menu._filteredSkinSelectors.Count}");
+                        return true;
+                    }
+#endif
                     self._requested = self.ReadSelection();
                 }
                 else self.Trace("confirm blocked; start=disabled");
@@ -151,6 +230,11 @@ internal sealed class FiveIslandCarousel(ManualLogSource log)
         catch (Exception ex) { self.Trace("transition failed=" + ex.GetType().Name); return false; }
     }
 
+#if PRIVATE_BLOCK_DRILL
+    // The private verifier requires the final choice even after lengthy browsing.
+    private void TraceConfirmation(Selection choice) => CampaignProbePatches.TryLog(log, LogLevel.Info,
+        $"Five-island carousel private confirmed five=true difficulty={choice.Difficulty}");
+#endif
     private void ReturnHome(BiomeSelect menu)
     {
         menu._targetScreenY = _homeY;
@@ -267,6 +351,10 @@ internal sealed class FiveIslandCarousel(ManualLogSource log)
 
     private void Detach()
     {
+#if PRIVATE_BLOCK_DRILL
+        _committed = null;
+        _submitted = false;
+#endif
         CancelTrial();
         _choiceRevision++;
         if (_rows != null && _item != null)

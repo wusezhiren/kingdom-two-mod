@@ -10,11 +10,20 @@ internal static class Registration
     private static readonly string[] Expected = {
         "ApplyToScene", "ChangeSelectedDifficulty", "Setup", "LoadCampaign", "StartNewCampaign",
         "RestartCampaign", "OnBackButtonClick", "set_currentCampaign", "CreateNewCampaign",
-        "SerializeObjects", "SaveAsync", "__Run_b__124_8", "_SaveAsync_b__0"
+        "Save", "SaveAsync", "__Run_b__124_8", "_SaveAsync_b__0"
     };
 
     internal static void Run()
     {
+        try
+        {
+            CampaignProbePatches.VerifiedSaveBuild = false;
+            Case(true, 0, false, false, verified: false);
+            CampaignProbePatches.VerifiedSaveBuild = true;
+            CampaignProbePatches.VerifiedSaveTokens = false;
+            Case(true, 0, false, false, verified: false);
+        }
+        finally { CampaignProbePatches.VerifiedSaveBuild = CampaignProbePatches.VerifiedSaveTokens = true; }
         foreach (bool retry in new[] { false, true })
         {
             Case(null, 0, false, retry);
@@ -184,7 +193,7 @@ internal static class Registration
         void Invoke(string method, params object[] args) => Harmony.Records.Single(r => r.owner == Owner &&
             r.Target.Name == method).PatchMethod.Invoke(null, args);
         void Created() => Invoke("CreateNewCampaign", 0, 0, first, root);
-        void Serialized() => Invoke("SerializeObjects");
+        void IslandSaveReturned() => Invoke("Save", 0, first.currentLand, 0);
         void Callback() => Invoke("__Run_b__124_8", (Coatsink.Common.SaveLoadResult)0x48);
         void Wrapper() => Invoke("_SaveAsync_b__0", (Coatsink.Common.SaveLoadResult)0x48);
         void Returned(string scenario, bool match = false)
@@ -198,34 +207,47 @@ internal static class Registration
         }
         try
         {
-            Created(); Serialized(); Returned("ordinary", true);
+            Created(); IslandSaveReturned(); Returned("ordinary", true);
             Returned("duplicate return");
+            first.currentLand = 3;
+            Created(); IslandSaveReturned(); Returned("matching nonzero island", true);
+            foreach (var (index, land, challenge) in new[] {
+                (1, 3, 0), (-1, 3, 0), (0, -1, 0), (0, 4, 0), (0, 3, 1), (0, 3, -1) })
+            {
+                Created();
+                Invoke("Save", index, land, challenge);
+                Returned("mismatched native arguments");
+            }
+            Created(); Invoke("Save", 1, 3, 0); IslandSaveReturned(); Returned("discard state after mismatch");
+            first.currentLand = 11;
+            Created(); IslandSaveReturned(); Returned("outside standard land table");
+            first.currentLand = 0;
             var manager = new NetworkBigBoss { Pointer = 87 };
             NetworkBigBoss.Read = () => manager;
             try
             {
-                Created(); Serialized(); Returned("stable manager without stubs", true);
-                Created(); Serialized(); manager.Pointer = 88; Returned("manager changed");
-                Created(); manager._clientGlobalStub = root; Serialized(); manager._clientGlobalStub = null;
+                Created(); IslandSaveReturned(); Returned("stable manager without stubs", true);
+                Created(); IslandSaveReturned(); manager.Pointer = 88; Returned("manager changed");
+                Created(); manager._clientGlobalStub = root; IslandSaveReturned(); manager._clientGlobalStub = null;
                 Returned("transient global stub");
-                Created(); Serialized(); manager._clientCampaignStub = first; Returned("campaign stub");
+                Created(); IslandSaveReturned(); manager._clientCampaignStub = first; Returned("campaign stub");
             }
             finally { NetworkBigBoss.Read = () => null; }
-            Created(); Returned("no serialization");
-            Created(); Serialized(); Serialized(); Returned("duplicate serialization");
-            Created(); Serialized(); Invoke("set_currentCampaign", 1); Invoke("set_currentCampaign", 0);
+            Created(); Returned("no island save");
+            Created(); IslandSaveReturned(); IslandSaveReturned(); Returned("duplicate island save");
+            Created(); IslandSaveReturned(); Invoke("set_currentCampaign", 1); Invoke("set_currentCampaign", 0);
             Returned("switch back");
-            Created(); Serialized(); Invoke("OnBackButtonClick"); Returned("cancel");
+            Created(); IslandSaveReturned(); Invoke("OnBackButtonClick"); Returned("cancel");
             foreach (var action in new[] { "LoadCampaign", "StartNewCampaign", "RestartCampaign" })
             {
-                Created(); Invoke(action, new UI.SaveSlotsMenu(), 0); Serialized(); Returned(action);
+                Created(); Invoke(action, new UI.SaveSlotsMenu(), 0); IslandSaveReturned(); Returned(action);
             }
-            Created(); Serialized(); int reads = GlobalSaveData.RootReads;
+            Created(); IslandSaveReturned(); int reads = GlobalSaveData.RootReads;
             Task.Run(Callback).GetAwaiter().GetResult();
             if (reads != GlobalSaveData.RootReads || !log[^1].Contains("result=saveSuccessFlag request=unknown firstSave=unknown"))
                 throw new Exception("callback read game state or claimed ownership");
             Returned("early callback");
-            Created(); Serialized(); Returned("unchanged save or pending wrapper", true);
+            Created(); IslandSaveReturned(); Returned("unchanged save or pending wrapper", true);
             reads = GlobalSaveData.RootReads;
             int start = log.Count;
             Callback(); // 未变更时可直接回调；也可能是包装器内层的回调。
@@ -235,42 +257,42 @@ internal static class Registration
                 log.Skip(start + 1).Any(s => !s.Contains("point=GlobalCallbackWrapper ")) ||
                 log.Skip(start).Any(s => !s.EndsWith("result=saveSuccessFlag request=unknown firstSave=unknown")))
                 throw new Exception("wrapper callbacks must remain independent");
-            Created(); Serialized(); Wrapper(); Returned("interleaved wrapper");
-            Created(); Serialized(); rows._version++; Returned("version");
-            Created(); rows.Values[1] = new() { Pointer = 123456789 }; Serialized(); rows.Values[1] = null;
+            Created(); IslandSaveReturned(); Wrapper(); Returned("interleaved wrapper");
+            Created(); IslandSaveReturned(); rows._version++; Returned("version");
+            Created(); rows.Values[1] = new() { Pointer = 123456789 }; IslandSaveReturned(); rows.Values[1] = null;
             Returned("transient later slot replacement");
-            Created(); Serialized(); rows.Values[0] = new() { Pointer = 456789123 }; Returned("target replaced");
+            Created(); IslandSaveReturned(); rows.Values[0] = new() { Pointer = 456789123 }; Returned("target replaced");
             rows.Values[0] = first;
-            Created(); Serialized(); first.currentLand++; Returned("land changed");
-            Invoke("CreateNewCampaign", 1, 0, first, root); Serialized(); Returned("wrong index");
-            Invoke("CreateNewCampaign", 0, 1, first, root); Serialized(); Returned("challenge");
-            Invoke("CreateNewCampaign", 0, 0, new CampaignSaveData { Pointer = 44 }, root); Serialized(); Returned("foreign result");
-            Created(); rows.BeforeRead = _ => throw new InvalidOperationException("private"); Serialized();
+            Created(); IslandSaveReturned(); first.currentLand++; Returned("land changed");
+            Invoke("CreateNewCampaign", 1, 0, first, root); IslandSaveReturned(); Returned("wrong index");
+            Invoke("CreateNewCampaign", 0, 1, first, root); IslandSaveReturned(); Returned("challenge");
+            Invoke("CreateNewCampaign", 0, 0, new CampaignSaveData { Pointer = 44 }, root); IslandSaveReturned(); Returned("foreign result");
+            Created(); rows.BeforeRead = _ => throw new InvalidOperationException("private"); IslandSaveReturned();
             rows.BeforeRead = null; Returned("failed read");
-            Created(); rows.BeforeRead = _ => { rows.BeforeRead = null; Callback(); }; Serialized(); Returned("reentry");
-            Created(); Created(); Serialized(); Returned("duplicate creation");
+            Created(); rows.BeforeRead = _ => { rows.BeforeRead = null; Callback(); }; IslandSaveReturned(); Returned("reentry");
+            Created(); Created(); IslandSaveReturned(); Returned("duplicate creation");
             var capture = plugin.OnMessage!;
             plugin.OnMessage = line =>
             {
                 capture(line);
                 if (!line.Contains("point=Created ")) return;
                 plugin.OnMessage = capture;
-                Serialized();
+                IslandSaveReturned();
             };
-            Created(); Returned("serialization inside creation log");
+            Created(); Returned("island save inside creation log");
             plugin.OnMessage = line =>
             {
                 capture(line);
-                if (!line.Contains("point=Serialized ")) return;
+                if (!line.Contains("point=IslandSaveReturned ")) return;
                 plugin.OnMessage = capture;
                 throw new InvalidOperationException("private");
             };
-            Created(); Serialized(); Returned("failed serialization log");
+            Created(); IslandSaveReturned(); Returned("failed island save log");
             Created(); reads = GlobalSaveData.RootReads;
-            Task.Run(Serialized).GetAwaiter().GetResult();
-            if (reads != GlobalSaveData.RootReads) throw new Exception("off-thread serialization read game state");
-            Returned("off-thread serialization");
-            Created(); Serialized(); Returned("recovered", true);
+            Task.Run(IslandSaveReturned).GetAwaiter().GetResult();
+            if (reads != GlobalSaveData.RootReads) throw new Exception("off-thread island save read game state");
+            Returned("off-thread island save");
+            Created(); IslandSaveReturned(); Returned("recovered", true);
             if (log.Any(s => s.Contains("private") || s.Contains("123456789") || s.Contains("456789123")))
                 throw new Exception("save path redaction");
         }
@@ -278,7 +300,7 @@ internal static class Registration
         Console.WriteLine("Registered save callbacks: snapshot continuity, switch-back, stale, reentrant and reordered events passed");
     }
 
-    private static void Case(bool? enabled, int at, bool after, bool retry)
+    private static void Case(bool? enabled, int at, bool after, bool retry, bool verified = true)
     {
         void Check(bool ok, string stage)
         {
@@ -294,7 +316,7 @@ internal static class Registration
         Harmony.Removals = Harmony.Verifications = 0;
         Harmony.EarlySession = false;
         var plugin = new Plugin { SaveSetting = enabled };
-        int attempts = at == 0 ? (enabled == true ? Expected.Length : 9) : at;
+        int attempts = at == 0 ? (enabled == true && verified ? Expected.Length : 9) : at;
         int installed = attempts - (at != 0 && !after ? 1 : 0);
         void State(int count, bool? session, int removals)
         {
@@ -308,7 +330,7 @@ internal static class Registration
         plugin.Load();
         if (at == 0)
         {
-            State(installed, enabled ?? false, 0);
+            State(installed, enabled == true && verified, 0);
             Check(plugin.Unload() == !retry, "first unload");
         }
         else Check(plugin.EntryCount == 0, "continued after failure");

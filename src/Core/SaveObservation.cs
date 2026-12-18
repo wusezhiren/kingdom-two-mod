@@ -3,17 +3,23 @@ namespace KingdomThreeIslands.Core;
 /// <summary>序号仅表示本次安装内的观测顺序，不是请求号。异步回调可重入、乱序或缺失。</summary>
 internal sealed class SaveObservation
 {
-    internal enum Point { Created, Serialized, SaveReturned, GameCallback, GlobalCallbackWrapper }
+    internal enum Point { Created, IslandSaveReturned, SaveReturned, GameCallback, GlobalCallbackWrapper }
     internal const int Limit = 128;
     private int _sequence;
     internal bool Exhausted => Volatile.Read(ref _sequence) >= Limit;
 
     // 只比较三个 Postfix 当时看到的普通战役快照；不保存包装器或委托。
     internal readonly record struct Context(int? Challenge, int? Land, ProbeSampling.Target.Snapshot? Candidate);
+    internal readonly record struct IslandCall(int Index, int Land, int Challenge)
+    {
+        internal bool Matches(Context sample) => Index is >= 0 and < ProbeSampling.Target.Count &&
+            Land is >= 0 and < 11 && Challenge == 0 && sample.Land == Land && sample.Challenge == Challenge &&
+            sample.Candidate is { FirstChallenge: 0 } target && target.Index == Index && target.Challenge == Challenge;
+    }
     private readonly object _gate = new();
     private readonly int _installThread = Environment.CurrentManagedThreadId;
     private Context? _created;
-    private bool _serialized;
+    private bool _islandReturned;
     private bool _active;
     private long _revision;
 
@@ -23,7 +29,7 @@ internal sealed class SaveObservation
         {
             _revision++;
             _created = null;
-            _serialized = false;
+            _islandReturned = false;
         }
     }
 
@@ -44,7 +50,7 @@ internal sealed class SaveObservation
     }
 
     internal string? Record(Point point, int? challenge = null, int? land = null, int? flags = null,
-        Func<Context>? read = null, Func<string, bool>? emit = null)
+        Func<Context>? read = null, Func<string, bool>? emit = null, IslandCall? island = null)
     {
         int sequence;
         long start;
@@ -65,7 +71,7 @@ internal sealed class SaveObservation
         try
         {
             // 不持锁访问原生字段或日志。只有安装线程允许读取游戏对象。
-            if (point is (Point.Created or Point.Serialized or Point.SaveReturned) && read != null &&
+            if (point is (Point.Created or Point.IslandSaveReturned or Point.SaveReturned) && read != null &&
                 Environment.CurrentManagedThreadId == _installThread)
             {
                 try { sample = read(); }
@@ -78,11 +84,11 @@ internal sealed class SaveObservation
                     Invalidate();
                 else if (point == Point.Created && _created == null)
                     _created = sample;
-                else if (point == Point.Serialized && !_serialized && _created == sample)
-                    _serialized = true;
+                else if (point == Point.IslandSaveReturned && !_islandReturned && _created == sample && island?.Matches(sample) == true)
+                    _islandReturned = true;
                 else
                 {
-                    same = point == Point.SaveReturned && _serialized && _created == sample;
+                    same = point == Point.SaveReturned && _islandReturned && _created == sample;
                     Invalidate();
                 }
             }

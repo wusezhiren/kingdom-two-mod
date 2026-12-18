@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework Condition="'$(GameDir)' != ''">net6.0</TargetFramework>
+    <TargetFramework Condition="'$(GameDir)' == ''">net8.0</TargetFramework>
+    <OutputType Condition="'$(GameDir)' == ''">Exe</OutputType>
+    <DefineConstants>$(DefineConstants);THOR_PAYMENT_TEST;THOR_REWARD_DRILL;PRIVATE_BLOCK_DRILL;PROFILE_DRILL</DefineConstants>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+    <Core>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'core'))</Core>
+    <Interop>$([System.IO.Path]::Combine('$(GameDir)', 'BepInEx', 'interop'))</Interop>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Fixture.cs;../profile-drill/ThorCastTest.cs" />
+    <Compile Include="Program.cs;Interop.cs" Condition="'$(GameDir)' == ''" />
+    <Reference Include="$(Core)/*.dll;$(Interop)/*.dll" Exclude="$(Core)/dobby.dll" Private="false" Condition="'$(GameDir)' != ''" />
+  </ItemGroup>
+</Project>

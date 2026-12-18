@@ -53,7 +53,8 @@ internal sealed partial class IslandSceneDrill
         log.LogInfo("Template drill PASS native=3 planned=5 repeat=0 syntheticTerrain=true");
 #if BLOCK_RESTORE_DRILL_ONLY && GATE_PUZZLE_DRILL
         CheckGateAndPuzzle(game, edges, occupied);
-#elif BLOCK_RESTORE_DRILL_ONLY
+#endif
+#if BLOCK_RESTORE_DRILL_ONLY && (!GATE_PUZZLE_DRILL || PRIVATE_BLOCK_DRILL)
         CheckBlockRestore(game, edges, occupied);
 #endif
     }

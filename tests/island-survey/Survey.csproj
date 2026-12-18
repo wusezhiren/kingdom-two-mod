@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../src/Campaigns/Content.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Models/FiveIslandLayout.cs;../../src/Models/FiveIslandVoyage.cs;../../src/Models/FiveIslandBackfill.cs" />
+    <Compile Include="../../src/Core/LevelWindow.cs;../../src/Adapters/ActiveIslandSurvey.cs;../profile-drill/ProfileIslandPlan.cs" />
+  </ItemGroup>
+</Project>

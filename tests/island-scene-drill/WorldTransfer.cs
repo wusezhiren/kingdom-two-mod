@@ -95,19 +95,21 @@ internal sealed partial class IslandSceneDrill
         var owner = id.Owner;
         if (game.Current != 5 || game.VisitedCount != V.Count || game.Completed || game.At(3).Facility != V.Technology.Stone ||
             game.At(4).Facility != V.Technology.Iron || game.At(2).FirstVisit != 3) throw new InvalidDataException();
-        int rebuilt = 0, picked = 0;
+        int rebuilt = 0, picked = 0, gates = 0, retired = 0;
         foreach (int island in new[] { 5, 3, 4, 2, 1 })
         {
             stage = "world-resume-island";
             var before = Encoding.UTF8.GetBytes(JsonUtility.ToJson(roster, false));
             if (game.Current != island) game = game.Sail(owner, game.Current, island, true, V.Outcome.Arrived);
-            var layout = BlockInventory.Select(FiveIslandLayout.Generate(game, island));
+            var layout = RouteLayout(game, island);
             var data = roster.campaigns[0].GetIsland(island - 1);
             if (data == null || data.land != island - 1 || !data.ValidateSavedWithRevisions() ||
                 !game.At(island).BonusReleased || game.At(island).CollectedMask != 2 || V.OpenBonus(ref game, owner, island) != 0)
                 throw new InvalidDataException();
             var rows = ReadPrimaries(game, island, data);
-            rebuilt += CloneBlocks(game, owner, layout, MeasurePrimaries(layout, out _), rows, edges, obstacles).Count;
+            retired += RetiredGates(game, island, 3);
+            gates += rows.Count(Gate);
+            rebuilt += CloneBlocks(game, owner, layout, MeasurePrimaries(layout, out _), rows, edges, obstacles, data).Count;
             foreach (int index in game.PendingDrops(island).ToArray())
             {
                 if (!V.CollectBonus(ref game, owner, island, index)) throw new InvalidDataException();
@@ -122,8 +124,9 @@ internal sealed partial class IslandSceneDrill
             if (game.Completed != (island == 1) || game.ReadyToSettle || game.PendingDrops(island).Any())
                 throw new InvalidDataException();
         }
-        if (rebuilt != 34 || picked != 14 || game.Capture().Progress.Purchased != V.Technology.Iron ||
+        if (rebuilt != 45 || gates != 10 || retired != 8 || picked != 14 || game.Capture().Progress.Purchased != V.Technology.Iron ||
             !game.Completed || game.CanSail(5)) throw new InvalidDataException();
+        log.LogInfo($"Gate restart PASS retired={retired} rebuilt={gates}");
         log.LogInfo($"World restart PASS islands=5 rebuilt={rebuilt} picked={picked} repeat=0 simulatedCompletion=true isolated=true");
     }
 }
