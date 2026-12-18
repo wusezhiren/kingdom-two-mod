@@ -1,6 +1,6 @@
 # 架构与扩展
 
-[索引](README.md) · [默认配置](../../src/Campaigns/five-islands/)
+[索引](README.md) · [默认配置](../../src/Campaigns/five-islands/) · [架构审查与优化建议](architecture-review.md)
 
 ## 模块边界
 
